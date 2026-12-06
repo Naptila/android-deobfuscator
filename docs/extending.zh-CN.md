@@ -1,119 +1,121 @@
-# 维护与扩展
+# 架构与扩展指南
 
 [English](extending.md) | 简体中文
 
-项目只有一个 Gradle 模块。方法变换接口为 `DexPass`，注册和构造统一由同文件内的 `TransformerProvider` 负责；具体算法不进入 CLI。
+Android Deobfuscator 采用单 Gradle 模块、Java 17 构建。方法级字节码变换统一实现 `DexPass` 接口，并通过同文件内的嵌套类 `TransformerProvider` 完成 SPI 注册与实例化；具体反混淆算法集中于 `transformers.*` 与 `dex` 包内，与命令行和文件读写层解耦。
 
-## 目录职责
+## 包结构与职责
 
-| 包 | 职责 |
+| 包名 | 核心职责 |
 | --- | --- |
-| `core` | 通用 Pass、固定点调度和结果；不依赖 DEX |
-| `dex` | 原始输入索引、分析缓存、方法事务、CFG、数据流、指令编辑和通用清理 |
-| `transform` | Provider SPI、规则发现、自动安排和去重功能自带的清理、创建独立实例 |
-| `config` | YAML、顶层配置、规则参数类型读取 |
-| `app` | 内存处理 API 与文件处理流程 |
-| `io` / `report` | DEX/APK 读写和 JSON 报告 |
-| `cli` | 命令行参数、帮助和退出状态 |
-| `strings` | 离线字符串算法及 `StringDecoder` 扩展接口 |
-| `transformers.strings` / `transformers.cleanup` | 通用字符串规则和公共清理规则 |
+| `core` | 与字节码格式无关的 `Pass`、不动点 `Pipeline` 调度与 `PassResult` |
+| `dex` | 原始输入只读索引（`DexContext`）、方法级事务上下文（`MethodContext`）、控制流图（`CodeGraph`）、常量与寄存器活跃性数据流、安全指令编辑（`Edits`、`ExceptionEdits`、`BranchRelaxation`）及跨方法 `DexFinalizer` |
+| `transform` | `TransformerProvider` SPI 发现、自动清理调度去重及每次运行独立实例构造 |
+| `config` | YAML 配置读取（`YamlConfiguration`）、`RunConfiguration` 与强类型 `TransformerOptions` |
+| `app` | 内存级 `Deobfuscator` 门面与文件级 `DeobfuscationRunner` 执行流程 |
+| `io` / `report` | 独立 DEX 与多 DEX APK 读写（`DexFiles`、`ApkArchive`、`OutputFiles`）及 `JsonReport` |
+| `cli` | `CliArguments` 参数解析、帮助与列表打印及 `Main` 退出码映射 |
+| `strings` | 无状态离线字符串解密算法与 `StringDecoder` 扩展接口 |
+| `transformers.strings` / `transformers.cleanup` | 按签名配置的字符串解密（`StringDecryptTransformer`）与通用控制流清理规则 |
 
-NP 实现在 `transformers.np` 下按职责划分：
+`transformers.np` 下按子领域拆分 NP 管理器反混淆实现：
 
 | 子包 | 内容 |
 | --- | --- |
-| 根包 | `NpTransformer` 共享模型准备与资格判断；内部 `NpCleanup` 承担公共末尾清理 |
-| `analysis` | `NpAnalysis`、`NpModel`、辅助函数形态、整数表达式、short 表初始化与逃逸分析；初始化形态放在 `NpArrays.Initializer` 中 |
-| `controlflow` | 平坦化与花指令识别、比较链、守卫求值；共享 `DispatcherRecovery` 路径恢复 |
-| `strings` | 调用处解密、`NpStringCalls` 参数/边界/可删除性证明及 `StringTables` 回收 |
-| `numbers` | 常量整数与 wide XOR 还原 |
-| `instructions` | int/long 展开、偏移抵消和可选浮点恢复 |
-| `methodhiding` | 守卫代理、数组获取器、代理内联与定义清理 |
-| `reflection` | 缓存映射、类型证明、成员调用生成、字符串身份与字段分析 |
-| `support` | 访问与初始化校验、代理指令重编码 |
-
-NP 各规则共用原始输入的 `NpAnalysis`，外部通过只读视图读取事实。辅助函数可在有界临时方法中规范化后重新验证形态；临时改写不提交输出或清理证据。数组获取器识别复用方法隐藏的代理正文证明，含义与字符串表不可变证明分开。
+| `np`（根包） | `NpTransformer` 公共基类与每轮末尾执行的内部 `NpCleanup` |
+| `np.analysis` | 按输入缓存的 `NpAnalysis`、`NpModel`、规范化辅助函数形态匹配、整数表达式求解及 `NpArrays` 加密表初始化与逃逸分析 |
+| `np.controlflow` | 平坦化 `switch` 恢复、花指令 `switch`/比较链恢复、不透明谓词折叠及共用的 `DispatcherRecovery` |
+| `np.strings` | `short[]` XOR 调用点解密、`NpStringCalls` 边界与可删除性证明及 `StringTables` 无引用加密表回收 |
+| `np.numbers` | 32 位整数常量还原与 64 位 XOR 常量还原 |
+| `np.instructions` | `int`/`long` 算术与位运算展开化简、加减偏移抵消、构造器别名规范化及可选 `float`/`double` 代数恢复 |
+| `np.methodhiding` | 守卫代理、结构化代理类、`short[]` 表 getter、代理调用内联及代理定义清理收尾 |
+| `np.reflection` | 反射缓存模型解析、必达类型数据流、直接成员调用生成、回退适配器链接及字符串对象身份分析 |
+| `np.support` | 成员可见性与类初始化证明（`ProxyAccess`）及代理指令寄存器重编码（`ProxyInstructions`） |
 
 ## 运行生命周期
 
-1. `TransformerRegistry` 保留功能顺序，将 Provider 声明的 `cleanup(options)` 合并到末尾，再创建每次运行独立的规则实例。同名清理仅安排一次；旧配置的显式清理优先。
-2. `DexContext` 固化原始输入的类、方法、字段及引用索引。
-3. 规则的 `prepare(DexContext)` 每份输入执行一次，建立共享或私有事实。
-4. 每个方法创建 `MethodContext`，按配置运行规则至无改动或达到轮次上限。
-5. 校验指令目标后提交方法；运行时异常回退该方法全部改写。未收敛的方法可输出已完成改写，但不提交成功恢复证据。
-6. `DexFinalizer` 按阶段处理输出快照：链接、普通改写、代理删除、字符串表回收。
+1. **流水线编排（`TransformerRegistry`）**：按用户指定顺序解析规则 ID，将各 Provider 声明的 `cleanup(options)` 去重后追加到方法流水线末尾，并为本次运行创建全新的 `DexPass` 实例。若旧配置显式声明了清理 ID，则优先保留显式配置且不重复调度。
+2. **原始输入建索引（`DexContext`）**：一次性建立所有 DEX 的原始类、方法、字段及引用只读索引。方法改写过程中 `DexContext` 始终保持不变，避免遍历顺序影响分析结论，也避免方法回滚后残留脏缓存。
+3. **全局预处理（`DexPass.prepare`）**：每份输入在遍历方法前执行一次。NP 系列规则共享 `NpAnalysis.of(dex)`，内部可在有界临时方法副本上执行规范化后再校验字节码形态，临时副本不会写入输出或提交清理证据。
+4. **方法级事务迭代（`MethodContext`）**：为每个方法封装可变指令副本（`code()`）、原始方法定义（`original()`）及按需缓存的原始不可变控制流图（`originalGraph()`）。规则按序循环执行，直至整轮零改动或达到 `maxRounds`。
+5. **指令校验与回滚**：提交方法前校验全部分支与载荷目标。运行期若抛出异常，将自动回滚该方法的全部改写并在报告中标记 `rolledBack`。达到轮数上限而未收敛的方法保留已完成的有效改写，但只有无回滚且成功收敛的方法才会提交 `TransformationEvidence`。
+6. **跨方法收尾（`DexFinalizer`）**：按四个固定阶段处理全 DEX 输出快照：
+   - `LINKING`：注入必需的合成辅助/适配方法（可声明跳过全局收敛前置条件，避免无关方法回滚导致已改写调用悬空）。
+   - `REWRITE`：执行跨方法的成员与常量字符串改写。
+   - `PROXY_CLEANUP`：依据同次运行提交的 `TransformationEvidence` 删除无剩余引用与外部入口的代理定义。
+   - `RESOURCE_CLEANUP`：回收零引用的已验证 `short[]` 字段及其 `<clinit>` 初始化代码。
 
-准备失败使整次运行停止。收尾默认要求全部方法成功且收敛；必须完成的适配方法链接可独立声明，无需因其他方法回退而跳过。收尾失败时不发布输出文件。
+## 新增反混淆规则
 
-`DexContext` 始终描述原始输入，避免方法遍历顺序改变事实，也避免回退后残留缓存。`MethodContext.original()` 是当前方法的原定义，`originalGraph()` 按需缓存该定义的不可变控制流图，供各规则跨轮次复用。`code()` 是事务内代码；改写后需要重新生成 `graph()` 和数据流分析，不跨改写保存当前代码的指令索引。寄存器扩展或替换事务代码不会改变原定义及其控制流图。
-
-各功能的工厂以 `public static final class Provider` 放在所属 transformer 文件内。单调用的小辅助类并回所属实现中的命名方法；共享的路径恢复、访问证明和数据流仍集中复用。反射清理与方法隐藏定义清理各自由所属功能维护。
-
-## 新增规则
-
-在相应功能包内增加 transformer：
+在对应的 `transformers` 子包下实现 `DexPass`，并在同一类内部声明 `public static final class Provider`：
 
 ```java
-package me.naptila.deobfuscator.transformers.example;
+package me.naptila.deobfuscator.transformers.cleanup;
 
-import core.me.naptila.deobfuscator.PassResult;
-import dex.me.naptila.deobfuscator.DexPass;
-import dex.me.naptila.deobfuscator.MethodContext;
+import me.naptila.deobfuscator.config.TransformerOptions;
+import me.naptila.deobfuscator.core.PassResult;
+import me.naptila.deobfuscator.dex.DexPass;
+import me.naptila.deobfuscator.dex.MethodContext;
+import me.naptila.deobfuscator.transform.TransformerProvider;
 
 public final class ExampleTransformer implements DexPass {
-    public String id() { return "example.cleanup"; }
+    @Override
+    public String id() {
+        return "example.cleanup";
+    }
+
+    @Override
     public PassResult run(MethodContext context) {
-        // 识别模式，证明条件，用 Edits / ExceptionEdits 提交改写。
+        // 基于 context.graph() 识别字节码模式、完成安全性证明，并通过 Edits / ExceptionEdits 提交改写。
         return PassResult.unchanged();
     }
-}
-```
 
-在同一个 transformer 类中增加嵌套 Provider，声明允许的参数并创建新实例（以下为类内代码）：
+    public static final class Provider implements TransformerProvider {
+        @Override
+        public String id() {
+            return "example.cleanup";
+        }
 
-```java
-public static final class Provider implements TransformerProvider {
-    public String id() { return "example.cleanup"; }
-    public String description() { return "Example cleanup rule"; }
-    public DexPass create(TransformerOptions options) {
-        options.requireOnly();
-        return new ExampleTransformer();
+        @Override
+        public String description() {
+            return "Example bytecode cleanup pass.";
+        }
+
+        @Override
+        public DexPass create(TransformerOptions options) {
+            options.requireOnly();
+            return new ExampleTransformer();
+        }
     }
 }
 ```
 
-在 `src/main/resources/META-INF/services/me.naptila.deobfuscator.transform.TransformerProvider` 中追加 `me.naptila.deobfuscator.transformers.example.ExampleTransformer$Provider`，在 YAML 中添加 `example.cleanup`，并补上样本及必要反例测试。嵌套 Provider 必须为 public static 并使用公开无参构造器，规则 ID 必须一致。SPI 发现顺序不影响执行顺序；发现插件也不自动启用。
+接入检查清单：
 
-NP 功能的嵌套 Provider 继承 `NpTransformer.Provider`，默认安排常量分支、不可达代码和 NP 残留清理；需要自身收尾或参数传递时覆盖 `cleanup(options)`。内部兼容 Provider 使用 `internal()` 隐藏普通功能列表中的显式清理入口，旧 YAML 仍可引用这些 ID。单独使用 `new DexEngine(...)` 的底层调用只运行传入的 pass；需要完整功能及自动清理时使用 `Deobfuscator` / `TransformerRegistry`。
+1. 将二进制内部类名 `me.naptila.deobfuscator.transformers.cleanup.ExampleTransformer$Provider` 追加到 `src/main/resources/META-INF/services/me.naptila.deobfuscator.transform.TransformerProvider`。
+2. 在 `Provider.create` 中使用 `options.requireOnly(...)`、`options.bool(key)`（默认 `false`）和 `options.strings(key)`（默认空列表）读取参数，并在 Provider 内完成方法/字段签名格式等领域校验。
+3. 新增 NP 规则时可继承 `NpTransformer.Provider`，默认自动关联 `dex.constant-switch`、`dex.unreachable` 与 `np.cleanup`；如需附加专属收尾器或透传参数，覆盖 `cleanup(options)`。仅供内部或旧配置兼容的清理规则可覆盖 `internal()` 返回 `true`，使其不出现在面向用户的默认规则列表中。
+4. 仅当新规则需要默认启用时，才同步更新 `RunConfiguration.defaults()` 与 `config.example.yml`。
 
-参数校验使用 `requireOnly(...)`、`bool(key)` 和 `strings(key)`。布尔读取方法缺省 false，字符串列表缺省空；Provider 负责精确签名等领域校验，也可显式定义不同的默认值。新增已成熟默认规则时再更新 `RunConfiguration.defaults()` 与配置示例。
+注意：直接调用底层 `new DexEngine(...)` 只会运行显式传入的 Pass；测试完整的自动清理编排请使用 `Deobfuscator` 或 `TransformerRegistry.scheduled(...)`。若只需扩展通用字符串解密算法，可实现 `me.naptila.deobfuscator.strings.StringDecoder` 并注册到 `META-INF/services/me.naptila.deobfuscator.strings.StringDecoder`。
 
-外部 JAR 使用同一个 Provider SPI。原 `META-INF/services/me.naptila.deobfuscator.dex.DexPass` 入口已移除，旧插件需要包装为 Provider。通用字符串算法可以实现 `StringDecoder`，通过构造 `StringDecryptTransformer` 或其 `StringDecoder` SPI 接入；只有受支持签名和全部已知参数才返回明文。
+## 字节码改写安全不变量
 
-## 改写约束
+- **严禁执行目标字节码**：必须通过有界静态求值器提取常量与模拟辅助方法。证明某个调用的返回值已知，**不等于**证明该调用本身无副作用或可以直接删除。
+- **保持类初始化时机与异常语义**：静态调用与静态字段读写可能触发 `<clinit>`。删除或内联路径上的首次静态访问前，必须通过 `ProxyAccess.initializedBefore`（对正常入边求交集，并向异常处理器传播抛异常前的状态）或 `ProxyAccess.hasHarmlessInitializer` 完成证明。注意 `const-class` 不会触发类初始化。
+- **同时检查正常与异常后继的寄存器活跃性**：覆盖或删除寄存器赋值前，必须通过 `RegisterLiveness` 检查所有正常后继与当前覆盖的异常处理器。64 位宽值（`J`/`D`）占用相邻两个寄存器槽，改写任意半槽都会使原宽值失效；分配寄存器时还须遵守具体指令的 4 位/8 位编码上限（`appendScratchRegisters` 仅增加高编号寄存器，不会腾出低位寄存器）。
+- **保持 try 区间与有序 catch 链**：仅在有序 `CodeGraph.Handler` 列表完全一致的位置之间移动或复制可抛异常指令。统一使用 `Edits`（内部自动调用 `BranchRelaxation` 处理长跳转）和 `ExceptionEdits`，切勿直接按旧下标增删底层指令列表。
+- **改写后立即重建控制流图**：对 `context.code()` 应用修改后，必须重新调用 `context.graph()` 获取最新 `CodeGraph` 再做后续数据流分析，严禁跨改写复用旧指令索引。
+- **遵守数值运算语义**：`int`/`long` 化简必须严格保持 32/64 位补码溢出语义；`float`/`double` 代数重结合非逐位等价，必须置于显式开关之后且默认关闭。
+- **基于已提交证据清理定义**：跨方法删除代理定义必须同时核对同次运行提交的 `TransformationEvidence`、最终 `MethodReferences` 引用计数及外部入口风险，绝不能仅凭化简后方法体简短或看似无引用就直接删除。
 
-- 从输入静态提取常量，不执行目标 APK 的辅助函数。证明返回值已知，与证明原调用可删除是两个条件。
-- 方法隐藏通过最多八轮局部固定点识别多层整数守卫包装，仅消费已经验证的代理正文；拒绝未知业务调用、写入、类型转换和未验证读取。包装的正常返回值只用于路径选择，原调用保留，不向共享模型添加可删除事实。多参数代理的简化正文仍有长度上限，并逐条检查寄存器和调用编码。
-- 删除或覆盖寄存器值前检查正常与异常后继的活跃性。wide 值占两个 word，任一半被覆盖会使旧值失效。
-- 删除已知字符串的无用 hash 调用时，初始化证明取各入口路径的交集；只有静态成员操作正常完成后才增加事实，异常边传播操作前的状态。不要由循环回边、`const-class` 或调用方的初始化依赖推断首次入口已初始化。
-- 方法隐藏和 hash 清理共用 `ProxyAccess.initializedBefore` 的路径证明；按各自需要的类过滤事实，计算未完成时保留调用。代理展开必须保留能够建立初始化事实的首次操作。
-- 移动可抛异常指令时，有序 handler 列表必须一致。使用 `ExceptionEdits` 重定位 try 范围；保留 catch、finally、业务副作用及调用顺序。
-- 分发器特化保留经过路径的必要前缀，拒绝未知状态和循环。比较链与 switch 共用恢复引擎；识别条件留在各自的规则中。
-- `Edits` 和 `BranchRelaxation` 负责指令生成与长分支放宽。新增 scratch 可使用 `appendScratchRegisters`，调用方仍需检查指令的 4/8 位寄存器编码限制。
-- `TransformationEvidence` 仅提交成功方法事务的恢复记录。代理删除校验原始指纹、最终引用、外部入口和完整输入条件，不按名字或已经简化后的形态猜测来源。
-- 解密、无用调用删除和 short 表回收分别由字符串规则、方法级清理和 DEX 收尾负责，复用同一参数与数组证明。
-- int/long 简化按模 32/64 位语义验证；float/double 的代数恢复独立且默认关闭，不标记为逐位等价。
+## 验证要求
 
-用户可选假设及边界见 [参数说明](configuration.zh-CN.md)。不要在新功能中绕过其他规则的回滚、身份或异常检查。
-
-## 验证
+开发过程中可单独运行对应测试类，交付前必须跑通全量测试与分发包构建：
 
 ```bash
+./gradlew test --tests me.naptila.deobfuscator.DispatcherArithmeticTest
 ./gradlew clean test installDist distZip
 ```
 
-优先验证实际样本、未知/越界/逃逸/异常等反例、DEX 写出重读和再次执行零改动。重构应比较相同配置下的输出 DEX 与关键报告，避免仅靠可读性判断成功。
-
-Java 反编译结果适合检查残留，但可能丢失影响浮点舍入的括号，行为验证以 DEX 执行顺序为准。
-
-冻结的回归 DEX 与说明保存在 `src/test/resources`。本地试验 APK、分析脚本、设备日志和临时输出保留在忽略的 `tmp/`，不加入源码提交或分发包。
+每次修改变换规则都应同时覆盖正向还原与负向反例（未知输入、业务副作用、异常路径、64 位宽寄存器、字段/数组逃逸），验证 DEX 写出重读合法性（`CodeGraph.validateAll`）以及二次运行零改动的幂等性。受控回归样本连同来源说明放入 `src/test/resources/`；本地试验 APK、脚本与设备日志放入已被 Git 忽略的 `tmp/`。

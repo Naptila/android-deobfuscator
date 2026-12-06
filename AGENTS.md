@@ -8,9 +8,10 @@ adding deobfuscation rules, fixing transformations, and extending the engine.
 - Keep the project name **Android Deobfuscator** and the CLI executable name
   `deobfuscator`.
 - Keep the product CLI-only unless the user explicitly requests otherwise.
-- Keep CLI messages, help, errors, transformer metadata, and this file in English.
+- Keep CLI messages, help, errors, transformer metadata, test fixture guides, and
+  this file in English.
 - Use Java 17 source compatibility, the existing single Gradle module, and the
-  checked-in Gradle Wrapper. Follow the surrounding code style.
+  checked-in Gradle Wrapper. Follow the surrounding 4-space Java style.
 - Read the relevant implementation and [English extension guide](docs/extending.md)
   before changing architecture. Consult the [English configuration reference](docs/configuration.md)
   when changing options or defaults.
@@ -30,6 +31,16 @@ Production packages are under `src/main/java/me/naptila/deobfuscator`.
 - Keep concrete deobfuscation algorithms out of `cli`, `io`, and `report`.
 - Reuse existing analysis and editing helpers before adding parallel machinery.
   Keep feature-specific helpers with their owning feature.
+
+## Code quality standards
+
+- Favor simple, idiomatic, modular Java 17 code over verbose boilerplate,
+  decompiler-style deeply nested conditionals, or speculative abstractions.
+- Prefer typed enums (`Opcode`), records, and shared `CodeGraph`/`Signatures`
+  helpers over repeated string prefix checks or ad-hoc substring slicing.
+- Keep classes focused, remove dead code rather than leaving unused hooks, and
+  avoid single-line statement chains that obscure control flow.
+- Always run the full build and test suite before concluding a task.
 
 ## Adding or changing a deobfuscation rule
 
@@ -72,6 +83,31 @@ Production packages are under `src/main/java/me/naptila/deobfuscator`.
   infer deletion eligibility from simplified code alone.
 - Preserve APK resources and original class-to-DEX ownership when rewriting APKs.
 
+## Smoke test policy
+
+- Never commit disposable smoke tests, one-off verification scripts, standalone
+  `public static void main` exporter hooks, unreferenced dummy fixtures, or
+  temporary debug outputs.
+- If ad-hoc smoke checks or scratch scripts are used locally during development,
+  keep them inside git-ignored `tmp/` and delete all temporary scripts and
+  debug artifacts before finishing the task.
+- All committed tests must be deterministic, maintainable JUnit 4 unit or
+  integration tests placed in the standard test suite under `src/test/java`.
+  Use JUnit `@Rule public TemporaryFolder` for temporary files instead of writing
+  directly to `/tmp`.
+
+## Documentation standards
+
+- Keep documentation direct, accurate, grounded strictly in current code behavior,
+  and free of AI filler, append-only task logs, or vague marketing phrasing.
+- Write English docs in crisp technical English and `.zh-CN.md` docs in natural,
+  idiomatic technical Simplified Chinese.
+- Remove noisy inline comments that merely restate obvious code; keep comments
+  only where they explain non-obvious invariants, DEX/ART edge cases, or safety
+  constraints.
+- Update `README.md`, `README.zh-CN.md`, `config.example.yml`, and `docs/`
+  whenever transformer behavior, configuration options, or CLI flags change.
+
 ## Verification
 
 Tests use JUnit 4. Run the relevant test class while developing, for example:
@@ -86,13 +122,13 @@ Tests use JUnit 4. Run the relevant test class while developing, for example:
 - Check DEX write/read round trips and idempotence where relevant. Use actual
   bytecode behavior to assess correctness; decompiled appearance is supporting
   evidence only.
-- Run `./gradlew test` before handing off bytecode or engine changes.
+- Always run `./gradlew test` before handing off bytecode or engine changes.
 - For CLI, dependency, or packaging changes, also run
   `./gradlew installDist distZip` and exercise the installed launcher at
   `build/install/deobfuscator/bin/deobfuscator`.
 - When a change needs Android runtime verification, run suitable fixtures on ART
   and compare original and transformed behavior.
-- For documentation-only edits, review the content and run `git diff --check`.
+- For documentation edits, review the content and run `git diff --check`.
 
 ## Workspace and handoff
 
@@ -102,6 +138,7 @@ Tests use JUnit 4. Run the relevant test class while developing, for example:
   source commits and distributions.
 - Put deliberately selected regression fixtures in `src/test/resources/` and
   document their origin, configuration, and expected behavior.
-- Inspect the diff and stage only files belonging to the requested change.
+- Inspect `git status` and `git diff` and stage only files belonging to the
+  requested change.
 - At handoff, explain the behavior changed, the checks actually performed, and
   any unresolved development issues.

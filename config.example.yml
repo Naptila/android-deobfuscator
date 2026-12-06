@@ -1,40 +1,51 @@
-# Paths are relative to this file. Input may be a standalone DEX or APK.
+# Top-level file paths resolve relative to this YAML file's directory.
+# Input may be a standalone DEX file or an APK archive.
 input: classes.dex
 output: classes.cleaned.dex
 report: report.json
 dryRun: false
 maxRounds: 20
 
-# Execution order within each method; repeat until unchanged or maxRounds.
+# Per-method execution order; repeats until unchanged or maxRounds is reached.
+# Shared cleanup and feature-specific finalizers are scheduled automatically.
 transformers:
   - id: np.method-hiding
     options:
-      # Definition cleanup belongs to this feature and consumes same-run evidence.
+      # classpath entries resolve relative to the working directory; prefer absolute paths.
+      # classpath:
+      #   - /absolute/path/to/android.jar
+      inlineProtected: true
       assumeClosedWorld: false
       keepMethods: []
   - np.numbers
   - id: np.instructions
     options:
-      # Opt-in algebraic float/double recovery. May change rounding, signed zero,
-      # NaN and infinity behavior; false preserves existing floating arithmetic.
+      # Opt-in algebraic float/double simplification. Disabled by default because
+      # it can alter IEEE 754 rounding, signed zero, NaN, and infinity results.
       restoreFloatingPoint: false
   - id: np.strings
     options:
       assumeClosedWorld: false
-      # Opt-in removal of proven unused calls/reads in try blocks.
-      # May change allocation, linkage and VM failure handling.
+      assumeImmutableTables: []
+      # Opt-in removal of unused verified decryptor calls/reads inside try blocks.
       removeProtectedStringCalls: false
   - id: strings.decrypt
     options:
-      # Only enable for configured decryptors without per-call business effects.
-      # Keeps the first successful call on each path; VM failures may differ.
+      # Enable only when configured decryptors have no per-call business side effects.
       removeDecryptedCalls: false
-      # Configure only methods known to implement UTF-16 char XOR.
       xorMethods: []
       # xorMethods:
       #   - 'Lexample/Crypto;->decode(Ljava/lang/String;I)Ljava/lang/String;'
+      stringFogXorMethods: []
+      # stringFogXorMethods:
+      #   - 'Lexample/Fog;->decrypt(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;'
   - np.opaque-predicates
   - np.dispatcher
   - np.flower
-
-# Shared cleanup and feature-specific finalizers are scheduled automatically.
+  # Optional NP reflection-cache recovery (requires classpath metadata and runtime assumptions):
+  # - id: np.reflection
+  #   options:
+  #     classpath:
+  #       - /absolute/path/to/android.jar
+  #     assumeStandardRuntime: true
+  #     assumeClosedWorld: false

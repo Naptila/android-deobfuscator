@@ -1,119 +1,121 @@
-# Development and extensions
+# Extending Android Deobfuscator
 
 English | [简体中文](extending.zh-CN.md)
 
-The project uses a single Gradle module. Method transformations implement `DexPass`; registration and construction use a `TransformerProvider` declared in the same file. Concrete algorithms stay out of the CLI.
+Android Deobfuscator is a single-module Java 17 Gradle project. Per-method bytecode passes implement `DexPass` and register via a nested `TransformerProvider` SPI entry. Concrete deobfuscation logic stays inside `transformers.*` and `dex`, decoupled from the CLI and archive I/O layers.
 
-## Package responsibilities
+## Package Layout
 
 | Package | Responsibility |
 | --- | --- |
-| `core` | Generic passes, fixed-point scheduling, and results; no DEX dependency |
-| `dex` | Original-input indexes, analysis caches, method transactions, CFGs, data flow, instruction editing, and general cleanup |
-| `transform` | Provider SPI, discovery, automatic cleanup scheduling and deduplication, and independent instance creation |
-| `config` | YAML, top-level configuration, and typed transformer options |
-| `app` | In-memory API and file processing workflows |
-| `io` / `report` | DEX/APK I/O and JSON reports |
-| `cli` | Arguments, help, and exit status |
-| `strings` | Offline string algorithms and the `StringDecoder` extension interface |
-| `transformers.strings` / `transformers.cleanup` | General string transformers and shared cleanup transformers |
+| `core` | Format-independent `Pass`, fixed-point `Pipeline`, and `PassResult` |
+| `dex` | Immutable input index (`DexContext`), transactional `MethodContext`, CFG (`CodeGraph`), constant/liveness data flow, instruction editing (`Edits`, `ExceptionEdits`, `BranchRelaxation`), and cross-method `DexFinalizer` |
+| `transform` | `TransformerProvider` SPI discovery, cleanup scheduling/deduplication, and fresh pass instantiation |
+| `config` | YAML configuration reader (`YamlConfiguration`), `RunConfiguration`, and typed `TransformerOptions` |
+| `app` | Programmatic `Deobfuscator` facade and file-level `DeobfuscationRunner` workflow |
+| `io` / `report` | Standalone DEX and multi-DEX APK I/O (`DexFiles`, `ApkArchive`, `OutputFiles`) and `JsonReport` |
+| `cli` | `CliArguments` parser, help/listing output, and `Main` exit-code mapping |
+| `strings` | Stateless string-decryption algorithms and the `StringDecoder` SPI |
+| `transformers.strings` / `transformers.cleanup` | Signature-configured string decryption (`StringDecryptTransformer`) and general CFG cleanup passes |
 
-NP implementations are organized by responsibility under `transformers.np`:
+NP Manager support under `transformers.np` is split by domain:
 
 | Subpackage | Contents |
 | --- | --- |
-| Root package | `NpTransformer` prepares shared models and checks eligibility; internal `NpCleanup` performs shared cleanup at the end of each round |
-| `analysis` | `NpAnalysis`, `NpModel`, helper shapes, integer expressions, short-table initialization and escape analysis; initializer shapes live in `NpArrays.Initializer` |
-| `controlflow` | Flattening and junk-code recognition, comparison chains, and guard evaluation; shared path recovery through `DispatcherRecovery` |
-| `strings` | Call-site decryption, `NpStringCalls` argument/bounds/removability proofs, and `StringTables` collection |
-| `numbers` | Integer constants and wide XOR restoration |
-| `instructions` | Int/long expansions, offset cancellation, and optional floating-point recovery |
-| `methodhiding` | Guarded proxies, array getters, proxy inlining, and definition cleanup |
-| `reflection` | Cache mappings, type proofs, member-call generation, string identity, and field analysis |
-| `support` | Access and initialization checks, and proxy instruction re-encoding |
+| `np` (root) | `NpTransformer` base class and shared end-of-round `NpCleanup` |
+| `np.analysis` | Cached `NpAnalysis`, `NpModel`, normalized helper-shape matchers, integer expression solver, and `NpArrays` table/escape analysis |
+| `np.controlflow` | Flattened `switch` recovery, junk-code `switch`/comparison chains, opaque predicates, and shared `DispatcherRecovery` |
+| `np.strings` | `short[]` XOR call-site decryption, `NpStringCalls` bounds/removability proofs, and `StringTables` dead-table collection |
+| `np.numbers` | Integer constant folding and 64-bit XOR constant recovery |
+| `np.instructions` | Expanded `int`/`long` bitwise and arithmetic folding, additive offset cancellation, constructor alias normalization, and opt-in `float`/`double` recovery |
+| `np.methodhiding` | Guarded proxies, structural class proxies, `short[]` table getters, proxy inlining, and proxy-definition finalizer |
+| `np.reflection` | Reflection-cache schema reader, must-type data flow, direct member inlining, fallback adapter generation, and string-identity analysis |
+| `np.support` | Member visibility/initialization proofs (`ProxyAccess`) and register re-encoding (`ProxyInstructions`) |
 
-NP transformers share `NpAnalysis` over the original input, exposing facts through read-only views. Helpers can be normalized in bounded temporary methods before their shapes are verified again. Temporary rewrites commit neither output nor cleanup evidence. Array-getter recognition reuses method-hiding body proofs, separately from string-table immutability proofs.
+## Execution Lifecycle
 
-## Execution lifecycle
+1. **Scheduling (`TransformerRegistry`)**: Resolves requested feature IDs in order, appends deduplicated `cleanup(options)` providers at the end of the per-method pipeline, and constructs fresh `DexPass` instances for the run. Explicit legacy cleanup entries in YAML take precedence over automatic cleanup.
+2. **Original-input indexing (`DexContext`)**: Indexes all original classes, methods, fields, and cross-references across every DEX in the input. `DexContext` never mutates during method rewriting, preventing traversal-order sensitivity and stale analysis caches after rollbacks.
+3. **Preparation (`DexPass.prepare`)**: Runs once per input before method iteration. NP passes share `NpAnalysis.of(dex)`, which may normalize helper copies in temporary memory to verify bytecode shapes without committing output or evidence.
+4. **Per-method transactions (`MethodContext`)**: Wraps a mutable copy of each method (`code()`) alongside its immutable original definition (`original()`) and lazily cached original CFG (`originalGraph()`). Passes iterate until a full round produces zero edits or hits `maxRounds`.
+5. **Validation and rollback**: Branch and payload targets are validated before committing a method. Uncaught runtime exceptions roll back all edits to that method and record `rolledBack` in the report. Non-converged methods keep completed valid rewrites, but only converged, non-rolled-back methods commit `TransformationEvidence`.
+6. **Cross-method finalization (`DexFinalizer`)**: Runs across the output DEX snapshot in four ordered phases:
+   - `LINKING`: Inject required synthetic helpers/adapters (can opt out of requiring global convergence so unrelated rollbacks never leave broken calls).
+   - `REWRITE`: Cross-method member and constant-string rewrites.
+   - `PROXY_CLEANUP`: Delete unreferenced proxy definitions proven by committed `TransformationEvidence`.
+   - `RESOURCE_CLEANUP`: Remove verified dead `short[]` fields and `<clinit>` table initializers.
 
-1. `TransformerRegistry` preserves feature order, appends the providers' merged `cleanup(options)` steps, and creates independent transformer instances for each run. Each cleanup ID is scheduled once; explicit legacy cleanup takes precedence.
-2. `DexContext` freezes indexes of original classes, methods, fields, and references.
-3. Each transformer's `prepare(DexContext)` runs once per input, building shared or private facts.
-4. Each method gets a `MethodContext`; configured transformers repeat until unchanged or the round limit is reached.
-5. Instruction targets are validated before committing the method. Runtime exceptions roll back all rewrites to that method. Non-converged methods may output completed rewrites, but do not commit successful restoration evidence.
-6. `DexFinalizer` processes output snapshots by phase: linking, general rewrites, proxy removal, and string-table collection.
+## Adding a Transformer
 
-Preparation failure aborts the run. Finalization requires all methods to succeed and converge by default. Mandatory adapter linking can opt out of that prerequisite, so unrelated method rollbacks do not prevent required linking. Finalization failure prevents output publication.
-
-`DexContext` always describes the original input, avoiding traversal-order-dependent facts and stale caches after rollback. `MethodContext.original()` is the original method definition. `originalGraph()` lazily caches its immutable CFG for reuse across transformers and rounds. `code()` holds transactional code. After edits, rebuild `graph()` and data-flow analyses; do not retain current-code instruction indexes across mutations. Register growth and transactional code replacement do not change the original definition or its CFG.
-
-Each feature declares its factory as a `public static final class Provider` inside the transformer file. Small helpers with one call site belong as named methods in the owning implementation. Shared path recovery, access proofs, and data flow remain centralized. Reflection cleanup and method-hiding definition cleanup belong to their respective features.
-
-## Adding a transformer
-
-Add a transformer in the appropriate feature package:
+Create a `DexPass` implementation with a nested `public static final class Provider` in the appropriate package under `transformers`:
 
 ```java
-package me.naptila.deobfuscator.transformers.example;
+package me.naptila.deobfuscator.transformers.cleanup;
 
-import core.me.naptila.deobfuscator.PassResult;
-import dex.me.naptila.deobfuscator.DexPass;
-import dex.me.naptila.deobfuscator.MethodContext;
+import me.naptila.deobfuscator.config.TransformerOptions;
+import me.naptila.deobfuscator.core.PassResult;
+import me.naptila.deobfuscator.dex.DexPass;
+import me.naptila.deobfuscator.dex.MethodContext;
+import me.naptila.deobfuscator.transform.TransformerProvider;
 
 public final class ExampleTransformer implements DexPass {
-    public String id() { return "example.cleanup"; }
+    @Override
+    public String id() {
+        return "example.cleanup";
+    }
+
+    @Override
     public PassResult run(MethodContext context) {
-        // Recognize the pattern, prove conditions, and apply Edits / ExceptionEdits.
+        // Inspect context.graph(), prove rewrite safety, and apply Edits / ExceptionEdits.
         return PassResult.unchanged();
     }
-}
-```
 
-Add a nested Provider in the same transformer class, declaring accepted options and creating a fresh instance. The following snippet belongs inside the class:
+    public static final class Provider implements TransformerProvider {
+        @Override
+        public String id() {
+            return "example.cleanup";
+        }
 
-```java
-public static final class Provider implements TransformerProvider {
-    public String id() { return "example.cleanup"; }
-    public String description() { return "Example cleanup rule"; }
-    public DexPass create(TransformerOptions options) {
-        options.requireOnly();
-        return new ExampleTransformer();
+        @Override
+        public String description() {
+            return "Example bytecode cleanup pass.";
+        }
+
+        @Override
+        public DexPass create(TransformerOptions options) {
+            options.requireOnly();
+            return new ExampleTransformer();
+        }
     }
 }
 ```
 
-Append `me.naptila.deobfuscator.transformers.example.ExampleTransformer$Provider` to `src/main/resources/META-INF/services/me.naptila.deobfuscator.transform.TransformerProvider`, add `example.cleanup` to the YAML, and add fixtures and necessary counterexample tests. Nested providers must be public static with a public no-argument constructor, and provider/transformer IDs must match. SPI discovery order does not determine execution order, and discovery does not automatically enable a plugin.
+Registration checklist:
 
-NP feature providers extend `NpTransformer.Provider`, which schedules constant-branch, unreachable-code, and NP residual cleanup by default. Override `cleanup(options)` for feature-specific finalization or option forwarding. Compatibility providers use `internal()` to hide explicit cleanup entries from the normal feature list while keeping their IDs available in legacy YAML. A direct low-level `new DexEngine(...)` runs only the supplied passes. Use `Deobfuscator` / `TransformerRegistry` for full feature scheduling and automatic cleanup.
+1. Add the binary provider name (`me.naptila.deobfuscator.transformers.cleanup.ExampleTransformer$Provider`) to `src/main/resources/META-INF/services/me.naptila.deobfuscator.transform.TransformerProvider`.
+2. Validate options in `Provider.create` using `options.requireOnly(...)`, `options.bool(key)` (defaults to `false`), and `options.strings(key)` (defaults to `List.of()`). Perform signature syntax and domain checks in the provider.
+3. For NP features, extend `NpTransformer.Provider` so `dex.constant-switch`, `dex.unreachable`, and `np.cleanup` are scheduled automatically, overriding `cleanup(options)` when feature-specific cleanup or finalizers are needed. Override `internal()` to return `true` for hidden compatibility/cleanup passes.
+4. Only add new IDs to `RunConfiguration.defaults()` and `config.example.yml` when the feature belongs in the default pipeline.
 
-Validate options with `requireOnly(...)`, `bool(key)`, and `strings(key)`. The boolean reader defaults to false, and string lists default to empty; providers handle domain-specific validation such as exact signatures and can explicitly define different defaults. Update `RunConfiguration.defaults()` and configuration examples when adding a mature rule to the default pipeline.
+Note that constructing `new DexEngine(...)` directly runs only the passes explicitly passed to it; use `Deobfuscator` or `TransformerRegistry.scheduled(...)` when testing automatic cleanup scheduling. Custom string-decryption algorithms can also implement `me.naptila.deobfuscator.strings.StringDecoder` and register via `META-INF/services/me.naptila.deobfuscator.strings.StringDecoder`.
 
-External JARs use the same Provider SPI. The former `META-INF/services/me.naptila.deobfuscator.dex.DexPass` entry has been removed; old plugins need Provider wrappers. General string algorithms can implement `StringDecoder` and integrate through `StringDecryptTransformer` construction or its `StringDecoder` SPI. Return plaintext only for supported signatures with fully known arguments.
+## Bytecode Safety Invariants
 
-## Rewrite constraints
+- **Never execute target bytecode**: Extract constants and simulate helpers strictly through bounded static evaluators. Proving a call's return value does *not* prove the call itself is side-effect-free or removable.
+- **Preserve class initialization and exceptions**: Static calls and static field accesses may trigger `<clinit>`. Use `ProxyAccess.initializedBefore` (which intersects incoming normal edges and propagates pre-throw state to exception handlers) or `ProxyAccess.hasHarmlessInitializer` before deleting or inlining the first static access on a path. Note that `const-class` does not initialize its target class.
+- **Check normal and exceptional register liveness**: Query `RegisterLiveness` across both normal successors and active exception handlers before clobbering or deleting register assignments. Treat 64-bit (`J`/`D`) values as adjacent register pairs—overwriting either half invalidates the wide value—and respect 4-bit/8-bit instruction register encoding limits (`appendScratchRegisters` grows total registers, not low-register addressability).
+- **Preserve handler ordering and try ranges**: Only move or duplicate throwing instructions across sites with identical ordered `CodeGraph.Handler` lists. Use `Edits` (which runs `BranchRelaxation` automatically) and `ExceptionEdits` rather than mutating raw instruction lists with stale indices.
+- **Rebuild graphs after mutation**: After applying edits to `context.code()`, call `context.graph()` to build a fresh `CodeGraph` before running subsequent analyses in the same pass. Never reuse pre-mutation instruction offsets.
+- **Respect numeric semantics**: Integer and long simplifications must preserve 32-bit and 64-bit two's-complement wraparound. Algebraic `float`/`double` rewrites are non-exact and must remain gated behind explicit opt-in configuration.
+- **Evidence-backed definition removal**: Cross-method proxy deletion must rely on committed `TransformationEvidence` from the current run plus final `MethodReferences` and entry-point checks—never delete methods solely because their bodies look small or unused after simplification.
 
-- Extract constants statically from input without executing target APK helpers. Knowing a return value and proving a call removable are separate conditions.
-- Method hiding recognizes layered integer-guard wrappers through at most eight local fixed-point rounds, consuming only verified proxy bodies. Unknown business calls, writes, casts, and unverified reads are rejected. Wrapper returns select paths, while original calls remain; no removable facts are added to the shared model. Simplified bodies of multi-argument proxies remain bounded, with per-instruction register and call-encoding checks.
-- Check normal and exceptional successor liveness before deleting or overwriting register values. Wide values occupy two words; overwriting either invalidates the old value.
-- When removing unused hashes of known strings, initialization proofs intersect incoming paths. Add facts only after static member operations complete normally; exceptional edges carry the pre-operation state. Do not infer first-entry initialization from loop backedges, `const-class`, or caller initialization dependencies.
-- Method hiding and hash cleanup share path proofs through `ProxyAccess.initializedBefore`, filtering facts to the classes each needs. Incomplete computation retains calls. Proxy expansion must preserve the first operation that establishes initialization.
-- Moving throwing instructions requires identical ordered handler lists. Use `ExceptionEdits` to relocate try ranges, preserving catch/finally, business effects, and call order.
-- Dispatcher specialization preserves necessary traversed prefixes and rejects unknown states and loops. Comparison chains and switches share recovery machinery; recognition conditions remain in their owning transformers.
-- `Edits` and `BranchRelaxation` handle instruction generation and long branches. Use `appendScratchRegisters` for additional scratch space, while still checking 4/8-bit register encoding limits.
-- `TransformationEvidence` commits restoration records only for successful method transactions. Proxy removal checks original fingerprints, final references, external entries, and complete-input conditions rather than guessing origin from names or simplified shapes.
-- String rules, method cleanup, and DEX finalization respectively handle decryption, unused-call removal, and short-table collection, sharing argument and array proofs.
-- Verify int/long simplification with 32/64-bit modular semantics. Float/double algebraic recovery is separate, disabled by default, and not described as bitwise equivalent.
+## Verification
 
-See the [configuration reference](configuration.md) for optional assumptions and scope. New features must not bypass other transformers' rollback, identity, or exception checks.
-
-## Validation
+Run targeted tests while iterating and the full build + distribution verification before finishing:
 
 ```bash
+./gradlew test --tests me.naptila.deobfuscator.DispatcherArithmeticTest
 ./gradlew clean test installDist distZip
 ```
 
-Prioritize actual samples; counterexamples with unknown values, out-of-bounds access, escape, and exceptions; DEX write/read round trips; and a second run with no edits. Refactoring should compare output DEX files and key reports under identical configurations. Readability alone does not establish success.
-
-Decompiled Java helps inspect residual obfuscation but may omit parentheses that affect floating-point rounding. Verify behavior against DEX execution order.
-
-Frozen regression DEX files and descriptions belong in `src/test/resources`. Local experimental APKs, analysis scripts, device logs, and temporary output belong in ignored `tmp/`, outside source commits and distributions.
+Every rule change should cover both positive rewrites and negative counterexamples (unknown inputs, side effects, exception edges, wide registers, array/field escapes), verify DEX write/read round-trip validity (`CodeGraph.validateAll`), and confirm second-run idempotence (`0` edits on re-run). Keep committed regression fixtures minimal and documented in `src/test/resources/`, and place local scratch APKs, scripts, and logs in git-ignored `tmp/`.

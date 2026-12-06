@@ -2,11 +2,11 @@
 
 [English](README.md) | 简体中文
 
-面向 Android APK 和 DEX 的命令行反混淆工具，直接读取、分析和重写 DEX，支持 APK 多 DEX 联合分析。各功能独立选择，清理自动执行，已支持的混淆模式包括 NP 管理器。
+面向 Android APK 与独立 DEX 文件的命令行反混淆工具。基于 `dexlib2` 直接对 Dalvik 字节码进行静态分析与重写，支持 APK 内多 DEX 联合分析，全程不加载或执行目标应用代码。各项反混淆规则可独立启用，依赖控制流与数据流证明保证改写安全，并自动调度方法内清理与跨方法收尾。
 
-## 构建与运行
+## 构建与快速开始
 
-需要 JDK 17+，使用仓库内的 Gradle Wrapper：
+需要 JDK 17 及以上版本，直接使用仓库自带的 Gradle Wrapper 构建：
 
 ```bash
 ./gradlew test installDist
@@ -15,59 +15,71 @@ build/install/deobfuscator/bin/deobfuscator \
   --input sample.apk --output sample.cleaned.apk --report report.json
 ```
 
-Windows 使用 `gradlew.bat` 和生成的 `.bat` 启动脚本。输入支持独立 DEX 或 APK；输出和报告必须使用新文件名。APK 内的类按原 DEX 归属写回，资源内容保留，输出 APK 需要重新签名。
+Windows 环境请使用 `gradlew.bat` 与 `build\install\deobfuscator\bin\deobfuscator.bat`。执行 `./gradlew distZip` 可打包独立分发压缩包（`build/distributions/deobfuscator-*.zip`），内含启动脚本、依赖库、配置示例与文档。
 
-`./gradlew distZip` 生成包含命令行启动脚本、依赖、配置示例和文档的分发包。解压后运行 `bin/deobfuscator`，Windows 使用 `bin/deobfuscator.bat`。
+- **输入与输出**：支持独立 `.dex` 或 `.apk` 文件。输出文件与报告路径不能覆盖已有文件。
+- **APK 写回机制**：根目录下的所有 `classes*.dex` 会联合建索引并按每个类原本所属的 DEX 写回；资源、Manifest、`assets` 与原生库原样保留。由于重写 DEX 后原有签名失效，工具会自动剔除旧签名文件，输出 APK 安装前需重新签名。
 
-## 规则与默认流程
+## 支持的规则与默认流水线
 
-| 规则 | 功能 |
-| --- | --- |
-| `np.method-hiding` | 恢复已验证的守卫代理、字面量及成员操作 |
-| `np.numbers` | 还原已证明的 int 常量和 wide XOR 常量 |
-| `np.instructions` | 简化 int/long 算术与位运算展开，规范构造器对象别名；可选恢复 float/double 加减展开 |
-| `np.strings` | 识别 short 数组 XOR 解密方法，恢复已知字符串 |
-| `strings.decrypt` | 配置 UTF-16 XOR 或 StringFog Base64/字节 XOR/UTF-8 解密模型 |
-| `np.opaque-predicates` | 求值已验证的 hash/GuardInt 辅助方法，化简条件 |
-| `np.dispatcher` | 恢复控制流平坦化的 switch 分发路径及共享整数状态更新 |
-| `np.flower` | 恢复花指令的 XOR/hash 分发器，包括 switch 与比较链 |
+| 规则 ID | 默认启用 | 作用 |
+| --- | :---: | --- |
+| `np.method-hiding` | 是 | 内联通过验证的 NP 守卫代理、结构化代理类、字面量及成员访问 |
+| `np.numbers` | 是 | 还原可证明的 32 位整数常量与 64 位 XOR 常量 |
+| `np.instructions` | 是 | 化简展开的 `int`/`long` 算术与位运算，规范化构造器对象别名，可选化简 `float`/`double` 加减展开 |
+| `np.strings` | 是 | 按字节码形态识别 `short[]` XOR 字符串解密器，内联明文并回收无引用的加密表 |
+| `strings.decrypt` | 是 | 按精确方法签名求解 UTF-16 XOR（`xorMethods`）与 StringFog（`stringFogXorMethods`）解密调用 |
+| `np.opaque-predicates` | 是 | 计算已验证的字符串哈希与 `GuardInt` 辅助函数，折叠不透明条件分支 |
+| `np.dispatcher` | 是 | 还原控制流平坦化的 `switch` 状态机分发路径与共享整数状态更新 |
+| `np.flower` | 是 | 还原花指令使用的 XOR/哈希 `switch` 分发器及 D8 降级生成的比较链 |
+| `np.reflection` | 否 | 结合 `classpath` 元数据与显式运行时假设，还原 NP 反射缓存分发调用 |
 
-表中顺序就是默认功能顺序。每个方法在功能之后自动执行共享清理，迭代至无改动，默认最多 20 轮；跨方法收尾按链接、普通改写、代理删除、字符串表回收的顺序执行。平坦化、花指令和不透明条件仍是各自独立的功能。
+未显式指定 `transformers` 时，默认按上表顺序运行前 8 条规则。单个方法在每轮规则执行后会自动运行公共清理（`dex.constant-switch`、`dex.unreachable`、`np.cleanup`），循环迭代直至字节码不再变化或达到 `maxRounds`（默认 `20` 轮）。全部方法处理完成后，跨方法收尾按“适配方法链接 → 成员与字符串改写 → 代理定义清理 → 字符串表回收”四个阶段依次执行。
 
-清理参数直接配置在所属功能上：`np.strings` 接受 `removeProtectedStringCalls`，`np.method-hiding` 接受 `assumeClosedWorld` 和 `keepMethods`。共享清理仅调度一次，报告仍保留细分步骤。旧配置中的 `np.cleanup`、`np.method-hiding.cleanup`、`dex.constant-switch` 和 `dex.unreachable` 继续可用；显式清理配置优先，不会重复执行。
+所有 NP 辅助类与方法均按字节码结构与语义识别，不依赖固定的类名或方法名。目前已验证覆盖 NP 管理器 3.1.54+ 常见模板、多选项叠加样本、D8 比较链降级以及 NP + StringFog 双重加密样本。遇到未知模板或证明条件不足的路径时，原指令会原样保留并在 JSON 报告中记录原因。当前未实现 NP 资源 ID 解密。
 
-`np.reflection` 可选恢复 NP 的反射缓存分发器，需要配置 Android/JAR 成员元数据及运行时假设，因此不在默认流程中。花指令与控制流平坦化、反射混淆与方法隐藏是 NP 中互斥的输入选项；默认配置可以同时包含对应识别规则。
+## 命令行与配置文件
 
-辅助函数按方法体识别，不依赖随机名称。已验证样本覆盖 NP 3.1.54 模板、新版共享整数状态更新的平坦化组合模板和部分 D8 转换后的比较链。未知模板保留并记录跳过原因；资源 ID 解密尚未实现。输出可读性不代表混淆前源码已完全恢复。
-
-## 配置
-
-[配置示例](config.example.yml) 可以直接复制修改：
+可通过 YAML 配置文件、命令行参数或两者组合运行（同名顶层项以命令行参数为准）：
 
 ```bash
 build/install/deobfuscator/bin/deobfuscator --config config.example.yml
 ```
 
-YAML 顶层路径相对于配置文件，CLI 路径相对于当前目录；`classpath` 建议使用绝对路径。`--transformers id,id` 替换整个规则列表，`--dry-run` 在内存中执行处理，但不写出 APK/DEX，仍可写报告。空列表 `transformers: []` 禁用所有规则。现有 `--passes`、`--list-passes` 和 `--xor-method` 快捷参数继续可用。
+常用命令行选项：
 
-未知参数、重复规则 ID 和错误类型会报错。各选项的默认值，以及浮点恢复、受保护调用删除、完整程序及数组不可变假设的适用条件，见 [参数说明](docs/configuration.zh-CN.md)。
+- `--input <path>` / `--output <path>`：输入 DEX/APK 与输出路径（`--dry-run` 模式下可省略 `--output`）。
+- `--config <path>`：加载 YAML 配置。YAML 顶层文件路径相对于配置文件所在目录解析；命令行路径及规则内的 `classpath` 相对于当前工作目录解析。
+- `--report <path>`：输出 JSON 诊断报告，包含各方法的改写步数、跳过原因、收敛状态及跨方法收尾记录。
+- `--dry-run`：仅在内存中执行分析与变换（可配合 `--report` 输出报告），不写出 DEX 或 APK。
+- `--transformers <id,id,...>`（别名 `--passes`）：覆盖启用的规则列表；传入 `""` 或配置 `transformers: []` 将禁用全部规则。
+- `--max-rounds <n>`：设置单个方法的最大不动点迭代轮数。
+- `--xor-method <sig>`：快捷向 `strings.decrypt` 追加一条 UTF-16 XOR 解密方法签名（如 `Lpkg/Cls;->decode(Ljava/lang/String;I)Ljava/lang/String;`）。
+- `--list-transformers`（别名 `--list-passes`）/ `--help`：列出所有已注册规则或打印帮助信息。
 
-方法处理失败会回退该方法，报告记录回退、未收敛、跳过和收尾决策。退出码 `0` 表示本次流程完成，`1` 表示配置或处理错误，`2` 表示存在回退或达到轮次上限；退出码不表示所有混淆均已消除。
+进程退出码：
+- `0`：全部流程正常完成。
+- `1`：命令行参数、YAML 配置、文件读写或引擎初始化错误。
+- `2`：流程已完成，但至少有一个方法发生异常回滚或达到 `maxRounds` 仍未收敛。
 
-## 维护与扩展
+各规则完整参数说明（`classpath`、`inlineProtected`、`assumeClosedWorld`、`keepMethods`、`assumeImmutableTables`、`removeProtectedStringCalls`、`restoreFloatingPoint`、`assumeStandardRuntime`、`removeDecryptedCalls`）及安全边界请查阅 [docs/configuration.zh-CN.md](docs/configuration.zh-CN.md)。
 
-NP 实现按职责分为 `analysis`、`controlflow`、`strings`、`numbers`、`instructions`、`methodhiding`、`reflection` 和 `support`。代理与反射清理归入各自实现，字符串表回收归入 `strings`，共用的末尾清理由内部 `NpCleanup` 承担。分发路径恢复共用 `DispatcherRecovery`，参数类型校验集中在 `TransformerOptions`。
+## 代码结构与扩展
 
-规则统一通过 `TransformerProvider` SPI 注册。新增规则在 transformer 文件内声明嵌套 Provider，添加 SPI 条目和相应测试；CLI 和引擎不依赖具体规则。通用字符串算法通过 `StringDecoder` 扩展。旧的 `ServiceLoader<DexPass>` 注册方式已移除，插件需改为提供 Provider。
+核心源码位于 `src/main/java/me/naptila/deobfuscator`：
 
-包职责、分析缓存、方法事务、收尾阶段和接入示例见 [扩展说明](docs/extending.zh-CN.md)。
+- `core`：与字节码格式无关的 Pass 抽象与不动点流水线调度。
+- `dex`：原始输入只读索引（`DexContext`）、方法级事务上下文（`MethodContext`）、控制流图（`CodeGraph`）、常量与活跃性分析、安全指令编辑（`Edits`、`ExceptionEdits`、`BranchRelaxation`）以及跨方法 `DexFinalizer`。
+- `transform` 与 `config`：`TransformerProvider` SPI 加载、清理规则去重、YAML 解析与强类型参数校验。
+- `transformers/np`、`transformers/strings`、`transformers/cleanup`：NP 系列反混淆实现、通用字符串解密器与公共清理规则。
+- `app`、`cli`、`io`、`report`：命令行入口、DEX/APK 归档读写与 JSON 报告生成。
 
-## 验证
+所有规则统一通过 `META-INF/services/me.naptila.deobfuscator.transform.TransformerProvider` 注册。扩展新规则与编写字节码证明的约束详见 [docs/extending.zh-CN.md](docs/extending.zh-CN.md)。
+
+## 测试与验证
 
 ```bash
 ./gradlew clean test installDist distZip
 ```
 
-回归样本位于 `src/test/resources`，覆盖 NP 字符串、数字、指令替换、平坦化、花指令、比较链、方法隐藏、反射和组合混淆。测试检查异常路径、业务副作用、wide 寄存器、字段/数组逃逸、DEX 写出重读、幂等性，以及命令行配置、预览和输入输出保护。
-
-本地分析记录和 APK 留在 `tmp/`，不随源码与分发包发布。
+JUnit 4 测试集使用 `src/test/resources` 下冻结的真实混淆样本与构造反例，覆盖异常处理器、类初始化顺序、64 位宽寄存器对、数组/字段逃逸、DEX 写出重读及二次运行幂等性。本地分析脚本与测试 APK 请放在已被 Git 忽略的 `tmp/` 目录中。

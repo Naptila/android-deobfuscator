@@ -2,11 +2,11 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A command-line deobfuscation tool for Android APKs and DEX files. It reads, analyzes, and rewrites DEX directly, with joint analysis of all DEX files in an APK. Features are independently selectable, with cleanup scheduled automatically. Supported obfuscation patterns include NP Manager.
+Command-line deobfuscation tool for Android APKs and standalone DEX files. Built on `dexlib2`, it analyzes and rewrites Dalvik bytecode statically across all DEX files in an APK without executing untrusted application code. Transformations are independently selectable, verified by control-flow and data-flow proofs, and paired with automatic per-method cleanup and cross-method finalization.
 
-## Build and run
+## Build and Quick Start
 
-Requires JDK 17 or newer. Use the included Gradle Wrapper:
+Requires JDK 17 or newer. Use the checked-in Gradle Wrapper:
 
 ```bash
 ./gradlew test installDist
@@ -15,59 +15,71 @@ build/install/deobfuscator/bin/deobfuscator \
   --input sample.apk --output sample.cleaned.apk --report report.json
 ```
 
-On Windows, use `gradlew.bat` and the generated `.bat` launcher. Input can be a standalone DEX or an APK. Output and report paths must be new files. APK output preserves each class's original DEX placement and resource contents, and must be signed again before installation.
+On Windows, use `gradlew.bat` and `build\install\deobfuscator\bin\deobfuscator.bat`. `./gradlew distZip` packages a standalone ZIP archive (`build/distributions/deobfuscator-*.zip`) containing the CLI launchers, dependencies, configuration example, and documentation.
 
-`./gradlew distZip` builds a distribution containing CLI launchers, dependencies, configuration examples, and documentation. Extract it and run `bin/deobfuscator`, or `bin/deobfuscator.bat` on Windows.
+- **Inputs and outputs**: Accepts standalone `.dex` files or `.apk` archives. Output and report paths must not already exist.
+- **APK preservation**: All root-level `classes*.dex` entries are analyzed jointly and written back preserving each class's original DEX assignment, resources, manifest, assets, and native libraries. Invalidated APK signatures are stripped, so output APKs must be re-signed before installation.
 
-## Transformers and default pipeline
+## Supported Transformers
 
-| Transformer | Purpose |
-| --- | --- |
-| `np.method-hiding` | Restore verified guarded proxies, literals, and member operations |
-| `np.numbers` | Recover proven integer constants and 64-bit XOR constants |
-| `np.instructions` | Simplify expanded int/long arithmetic and bitwise operations, normalize constructor object aliases, and optionally restore expanded float/double addition and subtraction |
-| `np.strings` | Recognize short-array XOR decryptors and recover known strings |
-| `strings.decrypt` | Decode configured UTF-16 XOR and StringFog Base64/byte-XOR/UTF-8 patterns |
-| `np.opaque-predicates` | Evaluate verified hash/GuardInt helpers and simplify conditions |
-| `np.dispatcher` | Recover flattened switch dispatcher paths and shared integer state updates |
-| `np.flower` | Recover XOR/hash dispatchers used by junk-code obfuscation, including switches and comparison chains |
+| Transformer ID | Default | Purpose |
+| --- | :---: | --- |
+| `np.method-hiding` | Yes | Inline verified NP guarded proxies, structural class proxies, literals, and member operations |
+| `np.numbers` | Yes | Recover proven 32-bit integer constants and 64-bit XOR constants |
+| `np.instructions` | Yes | Fold expanded `int`/`long` bitwise and arithmetic sequences, normalize constructor aliases, and optionally simplify `float`/`double` expressions |
+| `np.strings` | Yes | Recognize `short[]` XOR string decryptors by bytecode shape, inline plaintext, and collect dead string tables |
+| `strings.decrypt` | Yes | Evaluate configured UTF-16 XOR (`xorMethods`) and StringFog (`stringFogXorMethods`) decryptor signatures |
+| `np.opaque-predicates` | Yes | Fold verified string-hash and `GuardInt` predicates and eliminate dead branches |
+| `np.dispatcher` | Yes | Unflatten `switch` state-machine dispatchers and shared integer state updates |
+| `np.flower` | Yes | Recover junk-code XOR/hash `switch` dispatchers and D8-lowered equality comparison chains |
+| `np.reflection` | No | Replace NP reflection-cache dispatchers using `classpath` metadata and explicit runtime assumptions |
 
-The table lists the default execution order. Shared cleanup runs after the selected features in each method. Processing repeats until unchanged, with a default limit of 20 rounds per method. Cross-method finalization runs in this order: linking, general rewrites, proxy removal, and string-table collection. Flattening, junk-code obfuscation, and opaque predicates remain separate features.
+When `transformers` is omitted, the default pipeline runs the eight enabled transformers above in table order. In each method, shared cleanup (`dex.constant-switch`, `dex.unreachable`, `np.cleanup`) runs after the selected features and repeats until reaching a fixed point or `maxRounds` (default `20`). Cross-method finalization then runs in four ordered phases: adapter linking, member/string rewrites, proxy-definition cleanup, and string-table collection.
 
-Configure cleanup options on the owning feature: `np.strings` accepts `removeProtectedStringCalls`, and `np.method-hiding` accepts `assumeClosedWorld` and `keepMethods`. Shared cleanup is scheduled once, while reports retain individual steps. Legacy configurations using `np.cleanup`, `np.method-hiding.cleanup`, `dex.constant-switch`, and `dex.unreachable` remain supported. Explicit cleanup configurations take precedence and are not scheduled twice.
+Helper classes and methods are matched by bytecode semantics and structure rather than random identifiers. Validated inputs include NP Manager 3.1.54+ obfuscation templates, combined multi-pass samples, D8 comparison-chain lowering, and layered NP + StringFog encryption. Unrecognized or insufficiently proven code paths are left intact and recorded in the JSON report. NP resource-ID encryption is not implemented.
 
-The optional `np.reflection` feature restores NP reflection-cache dispatchers. It requires Android/JAR member metadata and explicit runtime assumptions, so it is excluded from the default pipeline. In NP Manager, junk-code obfuscation and control-flow flattening are mutually exclusive input options, as are reflection obfuscation and method hiding. Their recognition rules can coexist in the deobfuscator configuration.
+## CLI and Configuration
 
-Helpers are recognized by their method bodies rather than random names. Validated samples cover NP 3.1.54 templates, newer combined flattening templates with shared integer state updates, and some D8-transformed comparison chains. Unknown templates are preserved with skip diagnostics. Resource ID decryption is not implemented. Readable output does not imply complete recovery of the original source code.
-
-## Configuration
-
-Copy and adapt the [configuration example](config.example.yml):
+Run with a YAML configuration file, CLI flags, or both (CLI flags override top-level YAML settings):
 
 ```bash
 build/install/deobfuscator/bin/deobfuscator --config config.example.yml
 ```
 
-Top-level YAML paths are relative to the configuration file; CLI paths are relative to the working directory. Absolute paths are recommended for `classpath`. `--transformers id,id` replaces the entire transformer list. `--dry-run` performs transformations in memory and can write a report, without writing an output APK or DEX. An empty list, `transformers: []`, disables all rules. The existing `--passes`, `--list-passes`, and `--xor-method` shortcuts remain available.
+Common CLI options:
 
-Unknown options, duplicate transformer IDs, and incorrect types are rejected. See the [configuration reference](docs/configuration.md) for option defaults and the requirements for floating-point recovery, protected-call removal, closed-world assumptions, and immutable-array assumptions.
+- `--input <path>` / `--output <path>`: Input DEX/APK and destination file path (required unless `--dry-run` omits `--output`).
+- `--config <path>`: Load settings and per-transformer options from YAML. Top-level file paths in YAML resolve relative to the YAML file's directory; CLI paths and `classpath` entries resolve relative to the working directory.
+- `--report <path>`: Write per-method edit counts, skip diagnostics, convergence status, and finalization evidence as JSON.
+- `--dry-run`: Run all passes in memory (and optionally write `--report`) without writing an output DEX or APK.
+- `--transformers <id,id,...>` (alias `--passes`): Override the active transformer list. Passing `""` or `transformers: []` runs zero transformers.
+- `--max-rounds <n>`: Set the maximum fixed-point iterations per method.
+- `--xor-method <sig>`: Shortcut to append a UTF-16 XOR method signature (`Lpkg/Cls;->decode(Ljava/lang/String;I)Ljava/lang/String;`) to `strings.decrypt`.
+- `--list-transformers` (alias `--list-passes`) / `--help`: Print available transformer IDs or CLI usage.
 
-If a method transformation fails, that method is rolled back. Reports record rollbacks, non-convergence, skipped transformations, and finalization decisions. Exit code `0` means the run completed, `1` indicates a configuration or processing error, and `2` indicates a method rollback or round limit. Exit codes do not indicate whether all obfuscation was removed.
+Exit codes:
+- `0`: Processing completed cleanly.
+- `1`: Invalid arguments, configuration error, I/O error, or fatal engine failure.
+- `2`: Completed with at least one per-method rollback or `maxRounds` non-convergence warning.
 
-## Development
+See [docs/configuration.md](docs/configuration.md) for all per-transformer options (`classpath`, `inlineProtected`, `assumeClosedWorld`, `keepMethods`, `assumeImmutableTables`, `removeProtectedStringCalls`, `restoreFloatingPoint`, `assumeStandardRuntime`, `removeDecryptedCalls`) and safety contracts.
 
-NP implementations are organized into `analysis`, `controlflow`, `strings`, `numbers`, `instructions`, `methodhiding`, `reflection`, and `support`. Proxy and reflection cleanup belong to their respective features; string-table collection belongs to `strings`. Internal `NpCleanup` handles shared cleanup at the end of each round. Dispatcher recovery shares `DispatcherRecovery`, and option type validation is centralized in `TransformerOptions`.
+## Architecture and Development
 
-Transformers are registered through the `TransformerProvider` SPI. To add a rule, declare a nested Provider in the transformer file, add its SPI entry, and add tests. The CLI and engine do not depend on concrete transformers. General string algorithms can extend `StringDecoder`. The old `ServiceLoader<DexPass>` registration mechanism has been removed; plugins must provide a Provider.
+Production code lives under `src/main/java/me/naptila/deobfuscator`:
 
-See the [extension guide](docs/extending.md) for package responsibilities, analysis caches, method transactions, finalization phases, and integration examples.
+- `core`: Format-independent pass and fixed-point pipeline abstractions.
+- `dex`: Immutable original-input index (`DexContext`), transactional method container (`MethodContext`), CFG (`CodeGraph`), data-flow/liveness analyses, label-safe instruction editing (`Edits`, `ExceptionEdits`, `BranchRelaxation`), and cross-method `DexFinalizer` phases.
+- `transform` & `config`: `TransformerProvider` SPI discovery, cleanup deduplication, YAML parsing, and typed option validation.
+- `transformers/np`, `transformers/strings`, `transformers/cleanup`: Feature passes and `StringDecoder` implementations.
+- `app`, `cli`, `io`, `report`: CLI entry point, DEX/APK archive handling, and JSON report writer.
 
-## Validation
+Transformers register via `META-INF/services/me.naptila.deobfuscator.transform.TransformerProvider`. See [docs/extending.md](docs/extending.md) for the SPI contract, data-flow invariants, and instructions for adding new passes.
+
+## Testing
 
 ```bash
 ./gradlew clean test installDist distZip
 ```
 
-Regression fixtures in `src/test/resources` cover NP strings, numbers, instruction substitution, flattening, junk-code obfuscation, comparison chains, method hiding, reflection, and combined obfuscation. Tests check exception paths, business effects, wide registers, field/array escape, DEX write/read round trips, idempotence, CLI configuration, dry runs, and input/output protection.
-
-Local analysis records and APKs belong in `tmp/` and are excluded from source commits and distributions.
+The JUnit 4 suite validates transformations against frozen DEX fixtures in `src/test/resources` and synthetic counterexamples covering exception handlers, class initialization order, wide register pairs, array/field escapes, DEX serialization round trips, and idempotence. Local sample APKs and scratch outputs belong in git-ignored `tmp/`.
