@@ -8,7 +8,6 @@ import me.naptila.deobfuscator.config.TransformerOptions;
 import me.naptila.deobfuscator.config.TransformerSpec;
 import me.naptila.deobfuscator.core.PassResult;
 import me.naptila.deobfuscator.dex.*;
-import me.naptila.deobfuscator.dex.*;
 import me.naptila.deobfuscator.io.DexFiles;
 import me.naptila.deobfuscator.report.JsonReport;
 import me.naptila.deobfuscator.transform.TransformerRegistry;

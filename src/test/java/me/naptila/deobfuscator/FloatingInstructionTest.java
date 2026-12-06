@@ -4,13 +4,8 @@ import java.nio.file.*;
 import java.util.*;
 import me.naptila.deobfuscator.config.TransformerOptions;
 import me.naptila.deobfuscator.dex.*;
-import me.naptila.deobfuscator.dex.DexContext;
-import me.naptila.deobfuscator.dex.DexEngine;
-import me.naptila.deobfuscator.dex.MethodContext;
-import me.naptila.deobfuscator.dex.Signatures;
 import me.naptila.deobfuscator.io.DexFiles;
 import me.naptila.deobfuscator.transformers.np.analysis.NpAnalysis;
-import me.naptila.deobfuscator.transformers.np.instructions.*;
 import me.naptila.deobfuscator.transformers.np.instructions.InstructionTransformer;
 import org.jf.dexlib2.*;
 import org.jf.dexlib2.builder.*;
@@ -19,9 +14,11 @@ import org.jf.dexlib2.iface.*;
 import org.jf.dexlib2.immutable.*;
 import org.jf.dexlib2.immutable.reference.ImmutableFieldReference;
 import org.junit.*;
+import org.junit.rules.TemporaryFolder;
 import static org.junit.Assert.*;
 
 public class FloatingInstructionTest {
+    @Rule public TemporaryFolder directory = new TemporaryFolder();
     private static ClassDef helper;
     @BeforeClass public static void helper() throws Exception {
         var context = new DexContext(DexFiles.read(Path.of(FloatingInstructionTest.class.getResource("/np-v2/opt.dex").toURI())));
@@ -117,12 +114,10 @@ public class FloatingInstructionTest {
         }
     }
     @Test public void roundTripsDexAndConverges() throws Exception {
-        Path folder = Files.createTempDirectory("floating-instructions-"); Path file = folder.resolve("result.dex");
-        try {
-            DexFiles.write(file, dex(rewrite(expansion(true, true, ""), true)));
-            var result = new DexEngine(List.of(new InstructionTransformer(true)), 10).transform(DexFiles.read(file));
-            assertEquals(0, result.failedMethods()); assertEquals(0, result.changedMethods());
-        } finally { Files.deleteIfExists(file); Files.deleteIfExists(folder); }
+        Path file = directory.newFolder().toPath().resolve("result.dex");
+        DexFiles.write(file, dex(rewrite(expansion(true, true, ""), true)));
+        var result = new DexEngine(List.of(new InstructionTransformer(true)), 10).transform(DexFiles.read(file));
+        assertEquals(0, result.failedMethods()); assertEquals(0, result.changedMethods());
     }
     @Test public void retainsIndependentConversionsAcrossCancellingOffsets() {
         for (boolean wide : List.of(false, true)) for (boolean reuse : List.of(false, true)) {

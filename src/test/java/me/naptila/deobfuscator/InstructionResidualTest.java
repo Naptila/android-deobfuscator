@@ -3,7 +3,6 @@ package me.naptila.deobfuscator;
 import java.nio.file.*;
 import java.util.*;
 import me.naptila.deobfuscator.dex.*;
-import me.naptila.deobfuscator.dex.*;
 import me.naptila.deobfuscator.io.DexFiles;
 import me.naptila.deobfuscator.transformers.np.analysis.NpAnalysis;
 import me.naptila.deobfuscator.transformers.np.instructions.InstructionTransformer;
@@ -15,9 +14,11 @@ import org.jf.dexlib2.iface.instruction.*;
 import org.jf.dexlib2.immutable.*;
 import org.jf.dexlib2.immutable.reference.*;
 import org.junit.*;
+import org.junit.rules.TemporaryFolder;
 import static org.junit.Assert.*;
 
 public class InstructionResidualTest {
+    @Rule public TemporaryFolder directory = new TemporaryFolder();
     private static ClassDef helper;
     @BeforeClass public static void helper() throws Exception {
         var input = DexFiles.read(Path.of(InstructionResidualTest.class.getResource("/np-v2/opt.dex").toURI()));
@@ -106,10 +107,9 @@ public class InstructionResidualTest {
             for (int x : new int[]{Integer.MIN_VALUE, Integer.MAX_VALUE, -129, -1, 0, 1, 128})
                 for (byte y : new byte[]{Byte.MIN_VALUE, -1, 0, 1, Byte.MAX_VALUE})
                     assertEquals(x + y, run.run(Signatures.of(restored), x, new byte[]{y}, 0));
-            Path file = Files.createTempFile("np-split-arithmetic-", ".dex");
-            try { Files.delete(file); DexFiles.write(file, dex(restored));
-                assertEquals(0, new DexEngine(List.of(new InstructionTransformer()), 10).transform(DexFiles.read(file)).changedMethods());
-            } finally { Files.deleteIfExists(file); }
+            Path file = directory.newFolder().toPath().resolve("np-split-arithmetic.dex");
+            DexFiles.write(file, dex(restored));
+            assertEquals(0, new DexEngine(List.of(new InstructionTransformer()), 10).transform(DexFiles.read(file)).changedMethods());
         }
     }
     @Test public void splitArithmeticRetainsObservedLiveJoinedAndExceptionalValues() {
@@ -170,10 +170,9 @@ public class InstructionResidualTest {
             var run = new NpNumericInterpreter(dex(restored));
             for (long value : new long[]{Long.MIN_VALUE, Integer.MIN_VALUE, -1, 0, 1, Integer.MAX_VALUE, Long.MAX_VALUE})
                 assertEquals(0L, ((Number)run.run(Signatures.of(restored), numeric(wide, value), 1)).longValue());
-            Path file = Files.createTempFile("np-split-mask-", ".dex");
-            try { Files.delete(file); DexFiles.write(file, dex(restored));
-                assertEquals(0, new DexEngine(List.of(new InstructionTransformer()), 10).transform(DexFiles.read(file)).changedMethods());
-            } finally { Files.deleteIfExists(file); }
+            Path file = directory.newFolder().toPath().resolve("np-split-mask.dex");
+            DexFiles.write(file, dex(restored));
+            assertEquals(0, new DexEngine(List.of(new InstructionTransformer()), 10).transform(DexFiles.read(file)).changedMethods());
         }
     }
     @Test public void splitMasksPreserveObserversJoinsAndLiveWideValues() {
@@ -219,18 +218,15 @@ public class InstructionResidualTest {
     @Test public void cancelsOffsetsAcrossArrayReadPreservingResultsAndExceptions() throws Exception {
         Method original = offset("plain"), restored = rewrite(original);
         assertEquals(0, count(restored, Opcode.ADD_INT_LIT8)); assertEquals(1, count(restored, Opcode.AGET_BYTE));
-        Path folder = Files.createTempDirectory("instruction-residual-");
-        Path file = folder.resolve("result.dex");
-        try {
-            DexFiles.write(file, dex(restored));
-            var result = DexFiles.read(file); var run = new NpNumericInterpreter(result);
-            for (int x : new int[]{Integer.MIN_VALUE, Integer.MAX_VALUE, -24, -1, 0, 23})
-                for (byte value : new byte[]{Byte.MIN_VALUE, -1, 0, 1, Byte.MAX_VALUE})
-                    assertEquals(x + value, run.run(Signatures.of(restored), x, new byte[]{value}, 0));
-            assertThrows(NullPointerException.class, () -> run.run(Signatures.of(restored), 8, null, 0));
-            assertThrows(ArrayIndexOutOfBoundsException.class, () -> run.run(Signatures.of(restored), 8, new byte[0], 0));
-            assertEquals(0, new DexEngine(List.of(new InstructionTransformer()), 10).transform(result).changedMethods());
-        } finally { Files.deleteIfExists(file); Files.deleteIfExists(folder); }
+        Path file = directory.newFolder().toPath().resolve("result.dex");
+        DexFiles.write(file, dex(restored));
+        var result = DexFiles.read(file); var run = new NpNumericInterpreter(result);
+        for (int x : new int[]{Integer.MIN_VALUE, Integer.MAX_VALUE, -24, -1, 0, 23})
+            for (byte value : new byte[]{Byte.MIN_VALUE, -1, 0, 1, Byte.MAX_VALUE})
+                assertEquals(x + value, run.run(Signatures.of(restored), x, new byte[]{value}, 0));
+        assertThrows(NullPointerException.class, () -> run.run(Signatures.of(restored), 8, null, 0));
+        assertThrows(ArrayIndexOutOfBoundsException.class, () -> run.run(Signatures.of(restored), 8, new byte[0], 0));
+        assertEquals(0, new DexEngine(List.of(new InstructionTransformer()), 10).transform(result).changedMethods());
     }
     @Test public void keepsObservedOffsetsAndDoesNotCrossHandlersOrBranchEntries() {
         for (String variant : List.of("observer", "live", "handler", "branch")) {
@@ -292,27 +288,24 @@ public class InstructionResidualTest {
         List<Instruction> result = new ArrayList<>(); method.getImplementation().getInstructions().forEach(result::add); return result;
     }
     @Test public void normalizesLiveConstructorAliasesAcrossMoveAndInvokeEncodings() throws Exception {
-        Path folder = Files.createTempDirectory("constructor-alias-"); Path file = folder.resolve("result.dex");
-        try {
-            for (Opcode move : List.of(Opcode.MOVE_OBJECT, Opcode.MOVE_OBJECT_FROM16, Opcode.MOVE_OBJECT_16))
-                for (boolean range : new boolean[]{false, true}) {
-                    if (move == Opcode.MOVE_OBJECT_16 && !range) continue;
-                    for (boolean transitive : new boolean[]{false, true}) for (boolean protectedCode : new boolean[]{false, true}) {
-                        Method original = constructorAlias(move, range, transitive, protectedCode, "plain"), restored = rewrite(original);
-                        assertEquals(instructions(original).size() + (transitive ? 2 : 1), instructions(restored).size());
-                        CodeGraph before = new CodeGraph(original.getImplementation()), after = new CodeGraph(restored.getImplementation());
-                        int ctor = -1;
-                        for (int i = 0; i < after.size(); i++) if (after.at(i).getOpcode() == Opcode.INVOKE_DIRECT
-                                || after.at(i).getOpcode() == Opcode.INVOKE_DIRECT_RANGE) { ctor = i; break; }
-                        assertTrue(ctor >= 0); assertEquals(Opcode.MOVE_OBJECT_16, after.at(ctor + 1).getOpcode());
-                        assertEquals(protectedCode ? 1 : 0, after.protection(ctor).size());
-                        assertEquals(before.at(ctor).getOpcode(), after.at(ctor).getOpcode());
-                        DexFiles.write(file, dex(restored));
-                        assertEquals(0, new DexEngine(List.of(new InstructionTransformer()), 10).transform(DexFiles.read(file)).changedMethods());
-                        Files.delete(file);
-                    }
+        for (Opcode move : List.of(Opcode.MOVE_OBJECT, Opcode.MOVE_OBJECT_FROM16, Opcode.MOVE_OBJECT_16))
+            for (boolean range : new boolean[]{false, true}) {
+                if (move == Opcode.MOVE_OBJECT_16 && !range) continue;
+                for (boolean transitive : new boolean[]{false, true}) for (boolean protectedCode : new boolean[]{false, true}) {
+                    Method original = constructorAlias(move, range, transitive, protectedCode, "plain"), restored = rewrite(original);
+                    assertEquals(instructions(original).size() + (transitive ? 2 : 1), instructions(restored).size());
+                    CodeGraph before = new CodeGraph(original.getImplementation()), after = new CodeGraph(restored.getImplementation());
+                    int ctor = -1;
+                    for (int i = 0; i < after.size(); i++) if (after.at(i).getOpcode() == Opcode.INVOKE_DIRECT
+                            || after.at(i).getOpcode() == Opcode.INVOKE_DIRECT_RANGE) { ctor = i; break; }
+                    assertTrue(ctor >= 0); assertEquals(Opcode.MOVE_OBJECT_16, after.at(ctor + 1).getOpcode());
+                    assertEquals(protectedCode ? 1 : 0, after.protection(ctor).size());
+                    assertEquals(before.at(ctor).getOpcode(), after.at(ctor).getOpcode());
+                    Path file = directory.newFolder().toPath().resolve("result.dex");
+                    DexFiles.write(file, dex(restored));
+                    assertEquals(0, new DexEngine(List.of(new InstructionTransformer()), 10).transform(DexFiles.read(file)).changedMethods());
                 }
-        } finally { Files.deleteIfExists(file); Files.deleteIfExists(folder); }
+            }
     }
     @Test public void leavesDeadOverwrittenAndUnprovenConstructorAliasesAlone() {
         for (String variant : List.of("dead", "overwrite", "split")) {
@@ -370,11 +363,9 @@ public class InstructionResidualTest {
                 assertTrue(graph.protection(0).isEmpty());
                 for (int i = 0; i < graph.size(); i++) if (graph.at(i).getOpcode() == Opcode.INVOKE_DIRECT || graph.at(i).getOpcode() == Opcode.INVOKE_STATIC)
                     assertEquals(protectedCode ? 1 : 0, graph.protection(i).size());
-                Path file = Files.createTempFile("this-alias-", ".dex");
-                try {
-                    Files.delete(file); DexFiles.write(file, dex(output));
-                    assertEquals(0, new DexEngine(List.of(new InstructionTransformer()), 10).transform(DexFiles.read(file)).changedMethods());
-                } finally { Files.deleteIfExists(file); }
+                Path file = directory.newFolder().toPath().resolve("this-alias.dex");
+                DexFiles.write(file, dex(output));
+                assertEquals(0, new DexEngine(List.of(new InstructionTransformer()), 10).transform(DexFiles.read(file)).changedMethods());
             }
     }
     @Test public void retainsConstructorAliasesWithAdditionalRegisterDefinitions() {

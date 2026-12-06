@@ -1,9 +1,6 @@
 package me.naptila.deobfuscator.transformers.np.analysis;
 
 import me.naptila.deobfuscator.dex.*;
-import me.naptila.deobfuscator.dex.Constants;
-import me.naptila.deobfuscator.dex.DexContext;
-import me.naptila.deobfuscator.dex.Signatures;
 import me.naptila.deobfuscator.io.DexFiles;
 import java.nio.file.Path;
 import java.util.*;

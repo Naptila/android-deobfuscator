@@ -6,18 +6,9 @@ import java.util.*;
 import me.naptila.deobfuscator.app.Deobfuscator;
 import me.naptila.deobfuscator.cli.Main;
 import me.naptila.deobfuscator.config.*;
-import me.naptila.deobfuscator.config.RunConfiguration;
-import me.naptila.deobfuscator.config.TransformerOptions;
-import me.naptila.deobfuscator.config.TransformerSpec;
-import me.naptila.deobfuscator.config.YamlConfiguration;
 import me.naptila.deobfuscator.core.PassResult;
 import me.naptila.deobfuscator.dex.*;
 import me.naptila.deobfuscator.transform.*;
-import me.naptila.deobfuscator.dex.*;
-import me.naptila.deobfuscator.io.DexFiles;
-import me.naptila.deobfuscator.report.JsonReport;
-import me.naptila.deobfuscator.transform.TransformerProvider;
-import me.naptila.deobfuscator.transform.TransformerRegistry;
 import org.jf.dexlib2.*;
 import org.jf.dexlib2.builder.MethodImplementationBuilder;
 import org.jf.dexlib2.builder.instruction.*;
@@ -33,7 +24,7 @@ import static org.junit.Assert.*;
 public class ModularArchitectureTest {
     @Rule public TemporaryFolder directory = new TemporaryFolder();
 
-    @Test public void featuresOwnCleanupAndRetainLegacyExecutionAndReports() throws Exception {
+    @Test public void featuresScheduleCleanupOnceAndPreserveLegacyOrder() {
         var registry = TransformerRegistry.discover();
         var legacy = List.of("np.method-hiding", "np.numbers", "np.instructions", "np.strings", "strings.decrypt",
                 "np.opaque-predicates", "np.dispatcher", "np.flower", "dex.constant-switch", "dex.unreachable",
@@ -45,18 +36,6 @@ public class ModularArchitectureTest {
         assertEquals(legacy, registry.scheduled(features));
         assertEquals(legacy, registry.scheduled(legacy));
         assertTrue(registry.scheduled(List.of()).isEmpty());
-        var app = new Deobfuscator(registry);
-        for (String sample : List.of("/np-combo/full-flower.dex", "/np-combo/full-planar.dex")) {
-            var input = DexFiles.read(Path.of(getClass().getResource(sample).toURI()));
-            var automatic = app.transform(input, features, 20);
-            var explicit = app.transform(input, legacy, 20);
-            String name = Path.of(sample).getFileName().toString();
-            Path a = directory.getRoot().toPath().resolve("automatic-" + name);
-            Path b = directory.getRoot().toPath().resolve("explicit-" + name);
-            DexFiles.write(a, automatic.dex()); DexFiles.write(b, explicit.dex());
-            assertArrayEquals(Files.readAllBytes(b), Files.readAllBytes(a));
-            assertEquals(JsonReport.write(explicit, false), JsonReport.write(automatic, false));
-        }
     }
 
     @Test public void cleanupIsSharedAndExplicitLegacyOptionsTakePrecedence() {

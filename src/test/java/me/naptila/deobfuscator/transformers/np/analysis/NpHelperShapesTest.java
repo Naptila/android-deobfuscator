@@ -2,10 +2,6 @@ package me.naptila.deobfuscator.transformers.np.analysis;
 
 import java.util.*;
 import me.naptila.deobfuscator.dex.*;
-import me.naptila.deobfuscator.dex.CodeGraph;
-import me.naptila.deobfuscator.dex.DexContext;
-import me.naptila.deobfuscator.dex.MethodContext;
-import me.naptila.deobfuscator.dex.Signatures;
 import me.naptila.deobfuscator.transformers.np.NpCleanup;
 import me.naptila.deobfuscator.transformers.np.strings.NpStringCalls;
 import org.jf.dexlib2.*;

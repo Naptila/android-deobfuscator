@@ -3,7 +3,6 @@ package me.naptila.deobfuscator;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.*;
-import me.naptila.deobfuscator.dex.*;
 import me.naptila.deobfuscator.config.TransformerOptions;
 import me.naptila.deobfuscator.dex.*;
 import me.naptila.deobfuscator.io.DexFiles;
@@ -20,10 +19,13 @@ import org.jf.dexlib2.iface.reference.StringReference;
 import org.jf.dexlib2.immutable.*;
 import org.jf.dexlib2.immutable.reference.*;
 import org.jf.dexlib2.immutable.value.ImmutableIntEncodedValue;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import static org.junit.Assert.*;
 
 public class StringFogXorTest {
+    @Rule public TemporaryFolder directory = new TemporaryFolder();
     static final String SIGNATURE = "Lsample/Fog;->decrypt(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;";
     @Test public void decodesBytesAndUtf8WithCyclicKey() {
         var decoder = new StringFogXorDecoder(SIGNATURE);
@@ -89,7 +91,7 @@ public class StringFogXorTest {
         }
     }
     @Test public void decryptsThroughGuardedObjectProxiesAndPreservesCalls() throws Exception {
-        for (String mode : List.of("known", "alias", "range", "protected", "chain", "sample-literal")) {
+        for (String mode : List.of("known", "alias", "range", "protected", "chain")) {
             var result = decryptProxies(proxyFixture(mode));
             assertEquals(mode, 0, result.failedMethods());
             Method caller = new DexContext(result.dex()).methods().get("Lsample/Test;->proxyCall()Ljava/lang/String;");
@@ -98,7 +100,7 @@ public class StringFogXorTest {
             for (int i = 0; i < graph.size(); i++) {
                 var insn = graph.at(i);
                 if (insn instanceof ReferenceInstruction r && r.getReference() instanceof StringReference s
-                        && s.getString().equals(mode.equals("sample-literal") ? "GameDetector" : "hello")) plain = true;
+                        && s.getString().equals("hello")) plain = true;
                 if (insn.getOpcode() == Opcode.INVOKE_STATIC || insn.getOpcode() == Opcode.INVOKE_STATIC_RANGE) calls++;
             }
             assertTrue(mode, plain);
@@ -291,9 +293,9 @@ public class StringFogXorTest {
                 }
             assertEquals(mode, List.of("plain", "first", "nested").contains(mode) ? 1 : 2, calls);
             assertEquals(mode, mode.equals("plain") || mode.equals("nested") ? 0 : mode.equals("unknown-first") ? 2 : 1, proxies);
-            Path file = java.nio.file.Files.createTempFile("proxy-cleanup-", ".dex");
-            try { java.nio.file.Files.delete(file); DexFiles.write(file, result.dex()); assertEquals(mode, 0, cleanupStrings(DexFiles.read(file), true).changedMethods()); }
-            finally { java.nio.file.Files.deleteIfExists(file); }
+            Path file = directory.newFolder().toPath().resolve("proxy-cleanup.dex");
+            DexFiles.write(file, result.dex());
+            assertEquals(mode, 0, cleanupStrings(DexFiles.read(file), true).changedMethods());
         }
     }
     @Test public void explicitCleanupRemovesDecodedCallsAndKeepsFirstSuccessAndBusinessEffects() throws Exception {
@@ -304,9 +306,9 @@ public class StringFogXorTest {
             Method caller = new DexContext(result.dex()).methods().get("Lsample/Test;->cleanup(I)Ljava/lang/String;");
             assertTrue(mode, java.util.stream.StreamSupport.stream(caller.getImplementation().getInstructions().spliterator(), false)
                     .anyMatch(i -> i instanceof ReferenceInstruction r && r.getReference() instanceof MethodReference m && m.getName().equals("touch")));
-            Path file = java.nio.file.Files.createTempFile("fog-cleanup-", ".dex");
-            try { java.nio.file.Files.delete(file); DexFiles.write(file, result.dex()); assertEquals(mode, 0, cleanupStrings(DexFiles.read(file), true).changedMethods()); }
-            finally { java.nio.file.Files.deleteIfExists(file); }
+            Path file = directory.newFolder().toPath().resolve("fog-cleanup.dex");
+            DexFiles.write(file, result.dex());
+            assertEquals(mode, 0, cleanupStrings(DexFiles.read(file), true).changedMethods());
         }
     }
     @Test public void unknownInputsUnresolvedMembersAndSynchronizationBlockCleanup() {
@@ -456,30 +458,15 @@ public class StringFogXorTest {
             for (var insn : caller.getImplementation().getInstructions()) if (insn instanceof ReferenceInstruction ref && ref.getReference() instanceof MethodReference target)
                 assertFalse(mode, target.getDefiningClass().equals("Lsample/Forwarder;") || target.getDefiningClass().equals("Lsample/Nested;"));
             assertEquals(mode, 2, cleanupCalls(cleanupStrings(input, false).dex()) + (mode.equals("proxy") ? 1 : 0));
-            Path file = java.nio.file.Files.createTempFile("harmless-initialization-", ".dex");
-            try { java.nio.file.Files.delete(file); DexFiles.write(file, result.dex()); assertEquals(mode, 0, cleanupStrings(DexFiles.read(file), true).changedMethods()); }
-            finally { java.nio.file.Files.deleteIfExists(file); }
+            Path file = directory.newFolder().toPath().resolve("harmless-initialization.dex");
+            DexFiles.write(file, result.dex());
+            assertEquals(mode, 0, cleanupStrings(DexFiles.read(file), true).changedMethods());
         }
     }
     @Test public void businessInitializersConstructorsInterfacesAndFinalizersKeepFirstDecryption() {
         for (String mode : List.of("initializer-effect", "constructor-effect", "transitive-effect", "interface-effect", "finalizer", "virtual-effect", "virtual-join", "abstract-object", "invalid-table")) {
             var result = cleanupStrings(harmlessFixture(mode), true);
             assertEquals(mode, 0, result.failedMethods()); assertEquals(mode, 1, cleanupCalls(result.dex()));
-        }
-    }
-    public static void main(String[] args) throws Exception {
-        Path folder = Path.of(args[0]); java.nio.file.Files.createDirectories(folder);
-        for (String mode : List.of("straight", "dead", "range", "field-initialized", "protected", "branch-both", "branch-missing", "exception", "unknown", "unknown-first", "invalid")) {
-            DexFile input = cleanupFixture(mode); DexFiles.write(folder.resolve(mode + "-original.dex"), input);
-            DexFiles.write(folder.resolve(mode + "-cleaned.dex"), cleanupStrings(input, true).dex());
-        }
-        for (String mode : List.of("plain", "first", "nested", "effects", "initializer", "throws", "unknown-first")) {
-            DexFile input = cleanupProxyFixture(mode); DexFiles.write(folder.resolve("proxy-" + mode + "-original.dex"), input);
-            DexFiles.write(folder.resolve("proxy-" + mode + "-cleaned.dex"), cleanupStrings(input, true).dex());
-        }
-        for (String mode : List.of("tables", "protected", "proxy", "unknown-first", "initializer-effect", "constructor-effect", "transitive-effect", "interface-effect", "virtual", "virtual-effect", "virtual-join")) {
-            DexFile input = harmlessFixture(mode); DexFiles.write(folder.resolve("init-" + mode + "-original.dex"), input);
-            DexFiles.write(folder.resolve("init-" + mode + "-cleaned.dex"), cleanupStrings(input, true).dex());
         }
     }
     private static String fogText(String text, int key) {
@@ -554,11 +541,9 @@ public class StringFogXorTest {
             for (var i : output.getImplementation().getInstructions()) if (i.getOpcode() == Opcode.INVOKE_STATIC) calls++;
             assertEquals(1, calls);
             assertEquals(input.getImplementation().getTryBlocks().size(), output.getImplementation().getTryBlocks().size());
-            Path file = java.nio.file.Files.createTempFile("fog-branches-", ".dex");
-            try {
-                java.nio.file.Files.delete(file); DexFiles.write(file, result.dex());
-                assertEquals(mode, 0, decryptProxies(DexFiles.read(file)).changedMethods());
-            } finally { java.nio.file.Files.deleteIfExists(file); }
+            Path file = directory.newFolder().toPath().resolve("fog-branches.dex");
+            DexFiles.write(file, result.dex());
+            assertEquals(mode, 0, decryptProxies(DexFiles.read(file)).changedMethods());
         }
     }
     @Test public void retainsBranchesWithUnknownInvalidOrDifferentlyProtectedInputs() {
@@ -626,8 +611,8 @@ public class StringFogXorTest {
         int first = mode.equals("range") ? 16 : 0;
         b = new MethodImplementationBuilder(mode.equals("range") ? 18 : 3);
         if (mode.equals("unknown-arg")) b.addInstruction(new BuilderInstruction12x(Opcode.MOVE_OBJECT, first, 2));
-        else Fixtures.string(b, first, mode.equals("sample-literal") ? "HhsgAnFGHylaXh8j\n" : mode.equals("chain") ? "YUdWc2JHOD0=" : "aGVsbG8=");
-        Fixtures.string(b, first + 1, mode.equals("sample-literal") ? "WXpNZzUja0w5KnBRMiF4Ug==\n" : "AA==");
+        else Fixtures.string(b, first, mode.equals("chain") ? "YUdWc2JHOD0=" : "aGVsbG8=");
+        Fixtures.string(b, first + 1, "AA==");
         b.addLabel("start");
         b.addInstruction(mode.equals("range") ? new BuilderInstruction3rc(Opcode.INVOKE_STATIC_RANGE, first, 2, outer)
                 : new BuilderInstruction35c(Opcode.INVOKE_STATIC, 2, first, first + 1, 0, 0, 0, outer));

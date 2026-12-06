@@ -3,7 +3,6 @@ package me.naptila.deobfuscator;
 import java.nio.file.*;
 import java.util.*;
 import me.naptila.deobfuscator.dex.*;
-import me.naptila.deobfuscator.dex.*;
 import me.naptila.deobfuscator.io.DexFiles;
 import me.naptila.deobfuscator.transformers.cleanup.UnreachableCodeTransformer;
 import me.naptila.deobfuscator.transformers.np.NpCleanup;
@@ -165,7 +164,7 @@ public class ResidualCleanupTest {
     }
     @Test public void plainShortCircuitLayoutsAreNormalizedWhenNpHelpersArePresent() throws Exception {
         Method original = shortCircuit(false, false, false);
-        DexFile helpers = DexFiles.read(Path.of(getClass().getResource("/np-batch3/opt.dex").toURI()));
+        DexFile helpers = DexFiles.read(Path.of(getClass().getResource("/np-v2/opt.dex").toURI()));
         List<ClassDef> classes = new ArrayList<>(helpers.getClasses()); classes.addAll(dex(original).getClasses());
         DexFile input = new ImmutableDexFile(helpers.getOpcodes(), classes);
         var pass = new NpCleanup();
@@ -236,7 +235,7 @@ public class ResidualCleanupTest {
         Fixtures.integer(b, 0, 7); Fixtures.go(b, "done");
         b.addLabel("done"); b.addInstruction(new BuilderInstruction11x(Opcode.RETURN, 0));
         Method original = Fixtures.method("plainReturn", List.of(), "I", b.getMethodImplementation());
-        DexFile helpers = DexFiles.read(Path.of(getClass().getResource("/np-batch3/opt.dex").toURI()));
+        DexFile helpers = DexFiles.read(Path.of(getClass().getResource("/np-v2/opt.dex").toURI()));
         List<ClassDef> classes = new ArrayList<>(helpers.getClasses()); classes.addAll(dex(original).getClasses());
         DexFile input = new ImmutableDexFile(helpers.getOpcodes(), classes);
         var result = new DexEngine(List.of(new NpCleanup()), 20).transform(input);
@@ -514,35 +513,4 @@ public class ResidualCleanupTest {
     @Test public void handlerBodyWithNormalEntryIsNotMoved() {
         assertEquals(0, HandlerEntries.run(new MethodContext(handler(true))));
     }
-    /** Export deterministic effect/handler fixtures for optional ART verification. */
-    public static void main(String[] args) throws Exception {
-        Path root = Path.of(args[0]); Files.createDirectories(root);
-        ResidualCleanupTest factory = new ResidualCleanupTest();
-        Method flow = factory.shortCircuit(false, false, false), arithmetic = factory.handler(false);
-        MethodContext parsing = new MethodContext(arithmetic);
-        parsing.code().replaceInstruction(0, new BuilderInstruction21c(Opcode.CONST_STRING, 0, new ImmutableStringReference("not-a-number")));
-        parsing.code().replaceInstruction(2, new BuilderInstruction35c(Opcode.INVOKE_STATIC, 1, 0, 0, 0, 0, 0,
-                new ImmutableMethodReference("Ljava/lang/Integer;", "parseInt", List.of("Ljava/lang/String;"), "I")));
-        parsing.code().addInstruction(3, new BuilderInstruction11x(Opcode.MOVE_RESULT, 0));
-        Method parsed = parsing.finish();
-        parsed = new ImmutableMethod(OWNER, "parseHandler", List.of(), "I", parsed.getAccessFlags(), Set.of(), Set.of(), parsed.getImplementation());
-        ClassDef base = factory.dex(flow).getClasses().iterator().next();
-        List<Method> original = List.of(flow, factory.marker(), arithmetic, parsed), cleaned = new ArrayList<>();
-        for (Method method : original) {
-            MethodContext context = new MethodContext(method);
-            for (int round = 0; round < 8; round++) {
-                int edits = HandlerEntries.run(context) + SharedConditionalRegions.run(context)
-                        + new UnreachableCodeTransformer().run(context).edits();
-                if (edits == 0) break;
-                if (round == 7) throw new AssertionError("Did not converge");
-            }
-            cleaned.add(context.finish());
-        }
-        for (boolean output : List.of(false, true)) {
-            ClassDef cls = new ImmutableClassDef(OWNER, base.getAccessFlags(), base.getSuperclass(), List.of(), null,
-                    Set.of(), base.getFields(), output ? cleaned : original);
-            DexFiles.write(root.resolve(output ? "cleaned.dex" : "input.dex"), new ImmutableDexFile(Opcodes.forApi(28), List.of(cls)));
-        }
-    }
-
 }

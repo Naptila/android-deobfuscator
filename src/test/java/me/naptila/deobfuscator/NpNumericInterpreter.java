@@ -2,10 +2,6 @@ package me.naptila.deobfuscator;
 
 import java.util.*;
 import me.naptila.deobfuscator.dex.*;
-import me.naptila.deobfuscator.dex.CodeGraph;
-import me.naptila.deobfuscator.dex.ConstantEvaluator;
-import me.naptila.deobfuscator.dex.DexContext;
-import me.naptila.deobfuscator.dex.Signatures;
 import org.jf.dexlib2.Opcode;
 import org.jf.dexlib2.iface.*;
 import org.jf.dexlib2.iface.instruction.*;

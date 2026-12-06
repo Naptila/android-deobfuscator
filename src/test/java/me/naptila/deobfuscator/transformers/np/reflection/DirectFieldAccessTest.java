@@ -2,7 +2,6 @@ package me.naptila.deobfuscator.transformers.np.reflection;
 
 import java.util.*;
 import me.naptila.deobfuscator.dex.*;
-import me.naptila.deobfuscator.dex.*;
 import org.jf.dexlib2.*;
 import org.jf.dexlib2.builder.*;
 import org.jf.dexlib2.builder.instruction.*;

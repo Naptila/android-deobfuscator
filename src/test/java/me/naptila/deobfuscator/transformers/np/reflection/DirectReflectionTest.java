@@ -3,7 +3,6 @@ package me.naptila.deobfuscator.transformers.np.reflection;
 import java.nio.file.*;
 import java.util.*;
 import me.naptila.deobfuscator.dex.*;
-import me.naptila.deobfuscator.dex.*;
 import me.naptila.deobfuscator.io.DexFiles;
 import org.jf.dexlib2.*;
 import org.jf.dexlib2.builder.*;

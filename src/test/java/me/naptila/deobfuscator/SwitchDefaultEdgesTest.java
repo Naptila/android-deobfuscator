@@ -3,7 +3,6 @@ package me.naptila.deobfuscator;
 import java.nio.file.Path;
 import java.util.*;
 import me.naptila.deobfuscator.dex.*;
-import me.naptila.deobfuscator.dex.*;
 import me.naptila.deobfuscator.io.DexFiles;
 import org.jf.dexlib2.Opcode;
 import org.jf.dexlib2.builder.*;

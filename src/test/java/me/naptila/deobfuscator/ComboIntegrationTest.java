@@ -7,7 +7,6 @@ import me.naptila.deobfuscator.config.RunConfiguration;
 import me.naptila.deobfuscator.config.TransformerSpec;
 import me.naptila.deobfuscator.config.TransformerOptions;
 import me.naptila.deobfuscator.dex.*;
-import me.naptila.deobfuscator.dex.*;
 import me.naptila.deobfuscator.io.DexFiles;
 import me.naptila.deobfuscator.transform.TransformerRegistry;
 import org.jf.dexlib2.iface.*;

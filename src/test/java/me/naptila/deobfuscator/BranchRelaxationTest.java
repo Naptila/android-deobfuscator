@@ -2,7 +2,6 @@ package me.naptila.deobfuscator;
 
 import java.nio.file.*;
 import java.util.*;
-import me.naptila.deobfuscator.dex.*;
 import me.naptila.deobfuscator.dex.CodeGraph;
 import me.naptila.deobfuscator.dex.Edits;
 import me.naptila.deobfuscator.dex.MethodContext;
@@ -63,5 +62,4 @@ public class BranchRelaxationTest {
         assertEquals(Opcode.GOTO_32, g.at(g.size() - 2).getOpcode());
         assertEquals(0, (int)g.successors(g.size() - 2).get(0));
     }
-    public static void main(String[] args) throws Exception { DexFiles.write(Path.of(args[0]), Fixtures.dex(expanded())); }
 }

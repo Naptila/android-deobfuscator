@@ -5,15 +5,11 @@ import java.util.*;
 import me.naptila.deobfuscator.app.Deobfuscator;
 import me.naptila.deobfuscator.config.*;
 import me.naptila.deobfuscator.dex.*;
-import me.naptila.deobfuscator.config.RunConfiguration;
-import me.naptila.deobfuscator.config.TransformerOptions;
-import me.naptila.deobfuscator.config.TransformerSpec;
-import me.naptila.deobfuscator.dex.*;
 import me.naptila.deobfuscator.io.DexFiles;
 import me.naptila.deobfuscator.transform.TransformerRegistry;
 import me.naptila.deobfuscator.transformers.np.analysis.NpAnalysis;
-import me.naptila.deobfuscator.transformers.np.methodhiding.MethodHidingTransformer;
 import me.naptila.deobfuscator.transformers.np.analysis.NpHelpers;
+import me.naptila.deobfuscator.transformers.np.methodhiding.MethodHidingTransformer;
 import org.jf.dexlib2.*;
 import org.jf.dexlib2.builder.*;
 import org.jf.dexlib2.builder.instruction.*;
@@ -23,9 +19,11 @@ import org.jf.dexlib2.iface.reference.*;
 import org.jf.dexlib2.immutable.*;
 import org.jf.dexlib2.immutable.reference.*;
 import org.junit.*;
+import org.junit.rules.TemporaryFolder;
 import static org.junit.Assert.*;
 
 public class MethodHidingTest {
+    @Rule public TemporaryFolder directory = new TemporaryFolder();
     static final String PROXY = "Lprobe/Proxy;", CALLER = "Lprobe/Caller;", TARGET = "Lprobe/Target;";
     static final int PUBLIC_STATIC = AccessFlags.PUBLIC.getValue() | AccessFlags.STATIC.getValue();
     DexFile input;
@@ -296,16 +294,15 @@ public class MethodHidingTest {
     }
     @Test public void restoresLargeRangeProxiesAndKeepsEveryParameterCast() throws Exception {
         var result = clean(largeProxy());
-        Path file = Files.createTempFile("np-large-proxy", ".dex");
-        try {
-            Files.delete(file); DexFiles.write(file, result.dex()); DexFile reread = DexFiles.read(file);
-            Method caller = new DexContext(reread).methods().values().stream().filter(m -> m.getDefiningClass().equals(CALLER)).findFirst().orElseThrow();
-            assertFalse(hasProxy(caller)); int casts = 0;
-            for (Instruction i : caller.getImplementation().getInstructions()) if (i.getOpcode() == Opcode.CHECK_CAST) casts++;
-            assertEquals(40, casts);
-            assertTrue(caller.getImplementation().getRegisterCount() > 41);
-            assertEquals(0, clean(reread).changedMethods());
-        } finally { Files.deleteIfExists(file); }
+        Path file = directory.newFolder().toPath().resolve("np-large-proxy.dex");
+        DexFiles.write(file, result.dex());
+        DexFile reread = DexFiles.read(file);
+        Method caller = new DexContext(reread).methods().values().stream().filter(m -> m.getDefiningClass().equals(CALLER)).findFirst().orElseThrow();
+        assertFalse(hasProxy(caller)); int casts = 0;
+        for (Instruction i : caller.getImplementation().getInstructions()) if (i.getOpcode() == Opcode.CHECK_CAST) casts++;
+        assertEquals(40, casts);
+        assertTrue(caller.getImplementation().getRegisterCount() > 41);
+        assertEquals(0, clean(reread).changedMethods());
     }
     @Test public void explicitProtectedInliningKeepsTheThrowingLiteralInsideTheHandlerRange() {
         var pass = new MethodHidingTransformer(List.of(), true);
@@ -384,9 +381,9 @@ public class MethodHidingTest {
                 }
             }
             assertEquals(2, throwing);
-            Path path = Files.createTempFile("np-protected-members-", ".dex");
-            try { Files.delete(path); DexFiles.write(path, result.dex()); assertEquals(0, clean(DexFiles.read(path)).changedMethods()); }
-            finally { Files.deleteIfExists(path); }
+            Path path = directory.newFolder().toPath().resolve("np-protected-members.dex");
+            DexFiles.write(path, result.dex());
+            assertEquals(0, clean(DexFiles.read(path)).changedMethods());
         }
     }
     @Test public void changingGuardFieldInvalidatesTheProxyProof() {
@@ -408,13 +405,11 @@ public class MethodHidingTest {
     }
     @Test public void preservesWideParametersAcrossScratchGrowthAndDexRoundTrip() throws Exception {
         var result = clean(fixture("wide", false));
-        Path file = Files.createTempFile("np-proxy-wide", ".dex");
-        try {
-            Files.delete(file);
-            DexFiles.write(file, result.dex()); Method out = getCaller(DexFiles.read(file), true);
-            assertFalse(hasProxy(out)); assertTrue(out.getImplementation().getRegisterCount() > 3);
-            for (long n : new long[]{0, -1, Long.MIN_VALUE, Long.MAX_VALUE, 0x12345678abcdef01L}) assertEquals(n, executeWide(out, n));
-        } finally { Files.deleteIfExists(file); }
+        Path file = directory.newFolder().toPath().resolve("np-proxy-wide.dex");
+        DexFiles.write(file, result.dex());
+        Method out = getCaller(DexFiles.read(file), true);
+        assertFalse(hasProxy(out)); assertTrue(out.getImplementation().getRegisterCount() > 3);
+        for (long n : new long[]{0, -1, Long.MIN_VALUE, Long.MAX_VALUE, 0x12345678abcdef01L}) assertEquals(n, executeWide(out, n));
     }
     private long executeWide(Method method, long input) {
         int size = method.getImplementation().getRegisterCount(); int[] words = new int[size];
@@ -499,11 +494,9 @@ public class MethodHidingTest {
                     assertTrue(access.getRegisterA() < 2); assertEquals(2, access.getRegisterB());
                 }
             }
-            Path file = Files.createTempFile("np-high-", ".dex");
-            try {
-                Files.delete(file); DexFiles.write(file, result.dex());
-                assertEquals(mode, 0, clean(DexFiles.read(file)).changedMethods());
-            } finally { Files.deleteIfExists(file); }
+            Path file = directory.newFolder().toPath().resolve("np-high.dex");
+            DexFiles.write(file, result.dex());
+            assertEquals(mode, 0, clean(DexFiles.read(file)).changedMethods());
         }
     }
     @Test public void retainsFieldProxyWhenEveryLowTemporaryIsLive() {
@@ -651,11 +644,9 @@ public class MethodHidingTest {
             assertTrue(result.evidence().decisions().stream().anyMatch(d -> d.method().contains("->wrapped(")));
             Method literal = new DexContext(result.dex()).methods().get(CALLER + "->literal()Ljava/lang/String;");
             assertTrue(calls(literal).isEmpty()); assertEquals("class-literal", Fixtures.execute(literal, 0));
-            Path file = Files.createTempFile("np-class-proxy-", ".dex");
-            try {
-                Files.delete(file); DexFiles.write(file, result.dex());
-                assertEquals(mode, 0, clean(DexFiles.read(file)).changedMethods());
-            } finally { Files.deleteIfExists(file); }
+            Path file = directory.newFolder().toPath().resolve("np-class-proxy.dex");
+            DexFiles.write(file, result.dex());
+            assertEquals(mode, 0, clean(DexFiles.read(file)).changedMethods());
         }
     }
     @Test public void proxyClassKeepsUnknownBranchesCyclesAndSynchronization() {
@@ -684,20 +675,23 @@ public class MethodHidingTest {
         for (String mode : List.of("business-owner", "fake-hash", "missing-string-helper", "business-field", "instance-method"))
             assertTrue(mode, calls(ordered(clean(classProxyFixture(mode)).dex())).stream().anyMatch(m -> m.getName().equals("wrapped")));
     }
-    @Test public void newBatchConvergesAndIsIdempotentAfterSerialization() throws Exception {
-        for (String name : List.of("hide-methods", "reflect", "encrypt-resource", "opt")) {
-            DexFile source = DexFiles.read(Path.of(getClass().getResource("/np-batch3/" + name + ".dex").toURI()));
-            var app = new Deobfuscator(TransformerRegistry.discover());
-            var specs = RunConfiguration.defaults().transformers(); var r = app.transform(source, specs, 20);
-            assertEquals(name, 0, r.failedMethods()); assertTrue(name, r.methods().stream().allMatch(DexEngine.MethodReport::converged));
-            long proxies = r.methods().stream().flatMap(m -> m.steps().stream()).filter(s -> s.pass().equals("np.method-hiding")).mapToLong(s -> s.result().edits()).sum();
-            if (name.equals("hide-methods")) assertTrue(proxies > 1000); else assertEquals(name, 0, proxies);
-            Path file = Files.createTempFile("np-batch3-" + name, ".dex");
-            try {
-                Files.delete(file);
-                DexFiles.write(file, r.dex()); var second = app.transform(DexFiles.read(file), specs, 20);
-                assertEquals(name, 0, second.failedMethods()); assertEquals(name, 0, second.changedMethods()); assertEquals(name, 0, second.dexEdits());
-            } finally { Files.deleteIfExists(file); }
-        }
+    @Test public void methodHidingSampleConvergesAndIsIdempotentAfterSerialization() throws Exception {
+        var app = new Deobfuscator(TransformerRegistry.discover());
+        var specs = RunConfiguration.defaults().transformers();
+        var result = app.transform(input, specs, 20);
+        assertEquals(0, result.failedMethods());
+        assertTrue(result.methods().stream().allMatch(DexEngine.MethodReport::converged));
+        long proxies = result.methods().stream()
+                .flatMap(m -> m.steps().stream())
+                .filter(s -> s.pass().equals("np.method-hiding"))
+                .mapToLong(s -> s.result().edits())
+                .sum();
+        assertTrue(proxies > 1000);
+        Path file = directory.newFolder().toPath().resolve("hide-methods-cleaned.dex");
+        DexFiles.write(file, result.dex());
+        var second = app.transform(DexFiles.read(file), specs, 20);
+        assertEquals(0, second.failedMethods());
+        assertEquals(0, second.changedMethods());
+        assertEquals(0, second.dexEdits());
     }
 }

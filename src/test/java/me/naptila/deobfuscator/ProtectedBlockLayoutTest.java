@@ -1,7 +1,6 @@
 package me.naptila.deobfuscator;
 
 import me.naptila.deobfuscator.dex.*;
-import me.naptila.deobfuscator.dex.*;
 import me.naptila.deobfuscator.io.DexFiles;
 import java.nio.file.Path;
 import java.util.*;

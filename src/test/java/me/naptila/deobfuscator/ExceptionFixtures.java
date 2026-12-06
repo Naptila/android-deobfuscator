@@ -1,10 +1,8 @@
 package me.naptila.deobfuscator;
 
-import java.nio.file.*;
 import java.util.*;
 import me.naptila.deobfuscator.app.Deobfuscator;
 import me.naptila.deobfuscator.config.RunConfiguration;
-import me.naptila.deobfuscator.dex.*;
 import me.naptila.deobfuscator.dex.DexContext;
 import me.naptila.deobfuscator.dex.DexEngine;
 import me.naptila.deobfuscator.transform.TransformerRegistry;
@@ -15,16 +13,15 @@ import org.jf.dexlib2.iface.*;
 import org.jf.dexlib2.iface.reference.MethodReference;
 import org.jf.dexlib2.immutable.*;
 import org.jf.dexlib2.immutable.reference.ImmutableMethodReference;
-import org.jf.dexlib2.writer.pool.DexPool;
 
-/** Small DEX fixtures with explicit exception paths, also exported for ART execution. */
+/** Synthetic DEX fixtures covering exception-handler liveness, ordering, and try-range boundaries. */
 public final class ExceptionFixtures {
     public static final String OWNER = "Lsample/ExceptionRegression;";
-    static final String PROBE = "Ldev/deobfuscator/test/ExceptionProbe;";
+    static final String PROBE = "Lsample/ExceptionProbe;";
     private final MethodReference hash;
     private ExceptionFixtures(MethodReference hash) { this.hash = hash; }
-    public static DexFile input() throws Exception {
-        DexFile base = DexFileFactory.loadDexFile(Path.of(Objects.requireNonNull(ExceptionFixtures.class.getResource("/np/opt.dex")).toURI()).toFile(), null);
+    public static DexFile input() {
+        DexFile base = Fixtures.npDex();
         MethodReference hash = new DexContext(base).methods().values().stream()
                 .filter(m -> m.getParameterTypes().equals(List.of("Ljava/lang/Object;")) && m.getReturnType().equals("I"))
                 .findFirst().orElseThrow();
@@ -140,13 +137,5 @@ public final class ExceptionFixtures {
         b.addLabel("catch"); b.addInstruction(new BuilderInstruction11x(Opcode.MOVE_EXCEPTION, 1)); Fixtures.integer(b, 0, 77); ret(b, 0);
         b.addCatch("Ljava/lang/NullPointerException;", b.getLabel("start"), b.getLabel("end"), b.getLabel("catch"));
         return method("protectedNullHash", "I", b);
-    }
-    public static void main(String[] args) throws Exception {
-        Path out = Path.of(args[0]); Files.createDirectories(out);
-        DexFile input = input(); var result = transform(input);
-        if (result.failedMethods() != 0 || result.methods().stream().anyMatch(m -> !m.converged())) throw new AssertionError(result.methods());
-        DexPool.writeTo(out.resolve("input.dex").toString(), input);
-        DexPool.writeTo(out.resolve("cleaned.dex").toString(), result.dex());
-        System.out.println("Exception regression DEX exported to " + out);
     }
 }

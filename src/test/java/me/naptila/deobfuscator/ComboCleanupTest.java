@@ -2,7 +2,6 @@ package me.naptila.deobfuscator;
 
 import java.util.*;
 import me.naptila.deobfuscator.dex.*;
-import me.naptila.deobfuscator.dex.*;
 import me.naptila.deobfuscator.transformers.cleanup.UnreachableCodeTransformer;
 import org.jf.dexlib2.*;
 import org.jf.dexlib2.builder.*;

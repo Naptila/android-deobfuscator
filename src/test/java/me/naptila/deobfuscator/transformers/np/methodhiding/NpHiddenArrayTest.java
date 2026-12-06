@@ -1,21 +1,17 @@
 package me.naptila.deobfuscator.transformers.np.methodhiding;
 
-import me.naptila.deobfuscator.config.TransformerOptions;
-import me.naptila.deobfuscator.config.TransformerSpec;
-import me.naptila.deobfuscator.dex.*;
-import me.naptila.deobfuscator.transformers.np.analysis.NpAnalysis;
-import me.naptila.deobfuscator.transformers.np.analysis.NpHelpers;
-import me.naptila.deobfuscator.transformers.np.analysis.NpModel;
-import me.naptila.deobfuscator.transformers.np.analysis.NpArrays;
-import me.naptila.deobfuscator.transformers.np.strings.StringTransformer;
-
 import java.nio.file.*;
 import java.util.*;
-import me.naptila.deobfuscator.dex.*;
-import me.naptila.deobfuscator.io.DexFiles;
 import me.naptila.deobfuscator.app.Deobfuscator;
 import me.naptila.deobfuscator.config.*;
+import me.naptila.deobfuscator.dex.*;
+import me.naptila.deobfuscator.io.DexFiles;
 import me.naptila.deobfuscator.transform.TransformerRegistry;
+import me.naptila.deobfuscator.transformers.np.analysis.NpAnalysis;
+import me.naptila.deobfuscator.transformers.np.analysis.NpArrays;
+import me.naptila.deobfuscator.transformers.np.analysis.NpHelpers;
+import me.naptila.deobfuscator.transformers.np.analysis.NpModel;
+import me.naptila.deobfuscator.transformers.np.strings.StringTransformer;
 import org.jf.dexlib2.*;
 import org.jf.dexlib2.builder.*;
 import org.jf.dexlib2.builder.instruction.*;
@@ -24,9 +20,11 @@ import org.jf.dexlib2.immutable.*;
 import org.jf.dexlib2.immutable.reference.*;
 import org.jf.dexlib2.immutable.value.*;
 import org.junit.*;
+import org.junit.rules.TemporaryFolder;
 import static org.junit.Assert.*;
 
 public class NpHiddenArrayTest {
+    @Rule public TemporaryFolder directory = new TemporaryFolder();
     static final String OWNER = "Ldev/deobfuscator/fixture/cases/StringCases;";
     static final int FLAGS = AccessFlags.PUBLIC.getValue() | AccessFlags.STATIC.getValue();
     DexFile source;
@@ -354,14 +352,12 @@ public class NpHiddenArrayTest {
                 String sig = Signatures.of(use.method());
                 if (original.methods().containsKey(sig)) assertTrue("Dangling input method: " + sig, output.methods().containsKey(sig));
             }
-            Path temp = Files.createTempFile("np-hide-combo-", ".dex");
-            try {
-                Files.delete(temp); DexFiles.write(temp, result.dex());
-                var again = app.transform(DexFiles.read(temp), specs, 20);
-                assertEquals(mode, 0, again.failedMethods());
-                assertEquals(mode + ": " + again.methods().stream().filter(m -> m.edits() != 0).toList(), 0, again.changedMethods());
-                assertEquals(mode, 0, again.dexEdits());
-            } finally { Files.deleteIfExists(temp); }
+            Path temp = directory.newFolder().toPath().resolve("np-hide-combo-" + mode + ".dex");
+            DexFiles.write(temp, result.dex());
+            var again = app.transform(DexFiles.read(temp), specs, 20);
+            assertEquals(mode, 0, again.failedMethods());
+            assertEquals(mode + ": " + again.methods().stream().filter(m -> m.edits() != 0).toList(), 0, again.changedMethods());
+            assertEquals(mode, 0, again.dexEdits());
         }
     }
 }

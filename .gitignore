@@ -3,7 +3,9 @@
 .gradle/
 .build/
 .idea/
+.DS_Store
 tmp/
+samples/
 docs/*
 !docs/configuration.md
 !docs/configuration.zh-CN.md
@@ -11,6 +13,8 @@ docs/*
 !docs/extending.zh-CN.md
 *.dex
 *.apk
+*.idsig
+*.log
 *.yml
 !.github/workflows/*.yml
 !config.example.yml

@@ -2,9 +2,6 @@ package me.naptila.deobfuscator;
 
 import java.util.*;
 import me.naptila.deobfuscator.dex.*;
-import me.naptila.deobfuscator.dex.Edits;
-import me.naptila.deobfuscator.dex.HandlerValueRegisters;
-import me.naptila.deobfuscator.dex.MethodContext;
 import org.jf.dexlib2.*;
 import org.jf.dexlib2.builder.*;
 import org.jf.dexlib2.builder.instruction.*;
