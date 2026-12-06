@@ -1,30 +1,36 @@
 package me.naptila.deobfuscator.transformers.np.controlflow;
 
-import java.util.*;
-
+import java.util.BitSet;
+import java.util.HashSet;
+import java.util.Set;
 import me.naptila.deobfuscator.config.TransformerOptions;
 import me.naptila.deobfuscator.core.PassResult;
-import me.naptila.deobfuscator.dex.*;
 import me.naptila.deobfuscator.dex.CodeGraph;
 import me.naptila.deobfuscator.dex.DexPass;
 import me.naptila.deobfuscator.dex.MethodContext;
 import me.naptila.deobfuscator.dex.RegisterLiveness;
 import me.naptila.deobfuscator.transformers.np.NpTransformer;
-
 import org.jf.dexlib2.Opcode;
-import org.jf.dexlib2.iface.instruction.*;
+import org.jf.dexlib2.iface.instruction.OneRegisterInstruction;
+import org.jf.dexlib2.iface.instruction.TwoRegisterInstruction;
 
 /** Specialize proven dispatcher edges, preserving traversed operations by cloning their prefix. */
 public final class DispatcherTransformer extends NpTransformer {
-    public String id() { return "np.dispatcher"; }
+    @Override
+    public String id() {
+        return "np.dispatcher";
+    }
+
+    @Override
     public PassResult run(MethodContext context) {
         CodeGraph graph = context.graph();
         // Earlier features can remove every helper reference before the dispatcher
         // is restored. Keep the original method's NP evidence for later rounds.
         if (!applies(context, graph) && !applies(context, context.originalGraph())) return PassResult.unchanged();
         Set<Integer> dispatchers = new HashSet<>();
-        for (int i = 0; i + 1 < graph.size(); i++)
+        for (int i = 0; i + 1 < graph.size(); i++) {
             if (CodeGraph.isSwitch(graph.at(i).getOpcode()) && loopingDefault(graph, i)) dispatchers.add(i);
+        }
         if (dispatchers.isEmpty()) return PassResult.unchanged();
         return new DispatcherRecovery(model, false, false).run(context, dispatchers);
     }
@@ -45,11 +51,7 @@ public final class DispatcherTransformer extends NpTransformer {
             }
             // NP restores live aliases on the default backedge and in the header.
             // Recovery preserves header writes on each specialized incoming edge.
-            boolean copy = switch (op) {
-                case MOVE, MOVE_FROM16, MOVE_16, MOVE_OBJECT, MOVE_OBJECT_FROM16, MOVE_OBJECT_16,
-                     MOVE_WIDE, MOVE_WIDE_FROM16, MOVE_WIDE_16 -> true;
-                default -> false;
-            };
+            boolean copy = CodeGraph.isMove(op);
             if (op.canThrow() || op != Opcode.NOP && !op.name.startsWith("const") && !copy) return false;
             boolean low = false, high = false;
             if (copy) {
@@ -69,10 +71,11 @@ public final class DispatcherTransformer extends NpTransformer {
     }
 
     public static final class Provider extends NpTransformer.Provider {
-        public String id() { return "np.dispatcher"; }
-        public String displayName() { return "Control-flow unflattening"; }
-        public String description() { return "Restore switch dispatcher paths while preserving exception order and application operations."; }
-        public DexPass create(TransformerOptions options) {
+        @Override public String id() { return "np.dispatcher"; }
+        @Override public String description() {
+            return "Restore switch dispatcher paths while preserving exception order and application operations.";
+        }
+        @Override public DexPass create(TransformerOptions options) {
             options.requireOnly();
             return new DispatcherTransformer();
         }

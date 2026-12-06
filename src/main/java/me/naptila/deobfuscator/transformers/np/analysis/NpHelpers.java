@@ -3,19 +3,17 @@ package me.naptila.deobfuscator.transformers.np.analysis;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-
 import me.naptila.deobfuscator.dex.CodeGraph;
 import me.naptila.deobfuscator.dex.ConstantEvaluator;
 import me.naptila.deobfuscator.dex.DexContext;
 import me.naptila.deobfuscator.dex.Signatures;
 import me.naptila.deobfuscator.transformers.np.support.ProxyAccess;
-import me.naptila.deobfuscator.transformers.np.strings.NpStringCalls;
-
 import org.jf.dexlib2.AccessFlags;
 import org.jf.dexlib2.Opcode;
 import org.jf.dexlib2.iface.ClassDef;
@@ -30,356 +28,259 @@ import org.jf.dexlib2.iface.instruction.TwoRegisterInstruction;
 import org.jf.dexlib2.iface.instruction.VariableRegisterInstruction;
 import org.jf.dexlib2.iface.reference.FieldReference;
 import org.jf.dexlib2.iface.reference.MethodReference;
-import org.jf.dexlib2.iface.reference.TypeReference;
 
 /** Recognized helper semantics and separate deletion proofs. Bootstrap analysis alone may extend these facts. */
 public final class NpHelpers {
-   final Set<String> hashes = new HashSet<>();
-   final Set<String> decoders = new HashSet<>();
-   final Set<String> owners = new HashSet<>();
-   final Set<String> removableDecoders = new HashSet<>();
-   final Set<String> removableHashes = new HashSet<>();
-   final Set<String> removableGuards = new HashSet<>();
-   final Map<String, NpHelpers.Guard> guards = new HashMap<>();
+    public record Guard(String field, int key) {}
 
-   private final Set<String> hashesView = java.util.Collections.unmodifiableSet(hashes);
-   public Set<String> hashes() { return hashesView; }
-   private final Set<String> decodersView = java.util.Collections.unmodifiableSet(decoders);
-   public Set<String> decoders() { return decodersView; }
-   private final Set<String> ownersView = java.util.Collections.unmodifiableSet(owners);
-   public Set<String> owners() { return ownersView; }
-   private final Set<String> removableDecodersView = java.util.Collections.unmodifiableSet(removableDecoders);
-   public Set<String> removableDecoders() { return removableDecodersView; }
-   private final Set<String> removableHashesView = java.util.Collections.unmodifiableSet(removableHashes);
-   public Set<String> removableHashes() { return removableHashesView; }
-   private final Set<String> removableGuardsView = java.util.Collections.unmodifiableSet(removableGuards);
-   public Set<String> removableGuards() { return removableGuardsView; }
-   private final Map<String, Guard> guardsView = java.util.Collections.unmodifiableMap(guards);
-   public Map<String, Guard> guards() { return guardsView; }
+    final Set<String> hashes = new HashSet<>();
+    final Set<String> decoders = new HashSet<>();
+    final Set<String> owners = new HashSet<>();
+    final Set<String> removableDecoders = new HashSet<>();
+    final Set<String> removableHashes = new HashSet<>();
+    final Set<String> removableGuards = new HashSet<>();
+    final Map<String, Guard> guards = new HashMap<>();
 
-   NpHelpers(DexContext dex) {
-      for (ClassDef cls : dex.classes().values()) {
-         if ("Ljava/lang/Object;".equals(cls.getSuperclass()) && cls.getInterfaces().isEmpty()) {
-            boolean initializer = false;
+    private final Set<String> hashesView = Collections.unmodifiableSet(hashes);
+    private final Set<String> decodersView = Collections.unmodifiableSet(decoders);
+    private final Set<String> ownersView = Collections.unmodifiableSet(owners);
+    private final Set<String> removableDecodersView = Collections.unmodifiableSet(removableDecoders);
+    private final Set<String> removableHashesView = Collections.unmodifiableSet(removableHashes);
+    private final Set<String> removableGuardsView = Collections.unmodifiableSet(removableGuards);
+    private final Map<String, Guard> guardsView = Collections.unmodifiableMap(guards);
+
+    public Set<String> hashes() { return hashesView; }
+    public Set<String> decoders() { return decodersView; }
+    public Set<String> owners() { return ownersView; }
+    public Set<String> removableDecoders() { return removableDecodersView; }
+    public Set<String> removableHashes() { return removableHashesView; }
+    public Set<String> removableGuards() { return removableGuardsView; }
+    public Map<String, Guard> guards() { return guardsView; }
+
+    NpHelpers(DexContext dex) {
+        for (ClassDef cls : dex.classes().values()) {
+            if (!"Ljava/lang/Object;".equals(cls.getSuperclass()) || !cls.getInterfaces().isEmpty()) continue;
+            boolean hasInitializer = false;
+            for (Method m : cls.getMethods()) {
+                if (m.getName().equals("<clinit>")) {
+                    hasInitializer = true;
+                    break;
+                }
+            }
+            if (hasInitializer) continue;
 
             for (Method m : cls.getMethods()) {
-               if (m.getName().equals("<clinit>")) {
-                  initializer = true;
-               }
+                if (!isPlainStaticHelper(m)) continue;
+                List<Instruction> code = new ArrayList<>();
+                m.getImplementation().getInstructions().forEach(code::add);
+                String sig = Signatures.of(m);
+                if (seedHash(m, code)) {
+                    hashes.add(sig);
+                } else if (seedDecoder(cls, m, code)) {
+                    decoders.add(sig);
+                    if (AccessFlags.PUBLIC.isSet(cls.getAccessFlags()) && AccessFlags.PUBLIC.isSet(m.getAccessFlags())) {
+                        removableDecoders.add(sig);
+                    }
+                } else {
+                    Guard g = seedGuard(m, code);
+                    if (g != null) guards.put(sig, g);
+                }
             }
+        }
 
-            if (!initializer) {
-               for (Method m : cls.getMethods()) {
-                  if (m.getImplementation() != null
-                     && AccessFlags.STATIC.isSet(m.getAccessFlags())
-                     && !AccessFlags.SYNCHRONIZED.isSet(m.getAccessFlags())
-                     && !AccessFlags.DECLARED_SYNCHRONIZED.isSet(m.getAccessFlags())
-                     && m.getImplementation().getTryBlocks().isEmpty()) {
-                     List<Instruction> code = new ArrayList<>();
-                     m.getImplementation().getInstructions().forEach(code::add);
-                     String sig = Signatures.of(m);
-                     if (descriptor(m).equals("(Ljava/lang/Object;)I")
-                        && m.getImplementation().getRegisterCount() == 2
-                        && fingerprint(code).equals(List.of("invoke-virtual [1] Ljava/lang/Object;->hashCode()I", "move-result [0]", "return [0]"))) {
-                        this.hashes.add(sig);
-                     }
+        for (String hash : hashes) {
+            String owner = Signatures.owner(hash);
+            String prefix = owner + "->";
+            if (decoders.stream().anyMatch(s -> s.startsWith(prefix))
+                    && guards.keySet().stream().anyMatch(s -> s.startsWith(prefix))) {
+                owners.add(owner);
+            }
+        }
 
-                     if (descriptor(m).equals("([SIII)Ljava/lang/String;")
-                        && m.getImplementation().getRegisterCount() == 7
-                        && fingerprint(code)
-                           .equals(
-                              List.of(
-                                 "new-array [1, 5] [C",
-                                 "const/4 [0] #0",
-                                 "if-ge [0, 5]",
-                                 "add-int [2, 4, 0]",
-                                 "aget-short [2, 3, 2]",
-                                 "xor-int/2addr [2, 6]",
-                                 "int-to-char [2, 2]",
-                                 "aput-char [2, 1, 0]",
-                                 "add-int/lit8 [0, 0] #1",
-                                 "goto []",
-                                 "new-instance [0] Ljava/lang/String;",
-                                 "invoke-direct [0, 1] Ljava/lang/String;-><init>([C)V",
-                                 "return-object [0]"
-                              )
-                           )) {
-                        CodeGraph graph = new CodeGraph(m.getImplementation());
-                        if (graph.successors(2).get(0) == 10 && graph.successors(9).get(0) == 2) {
-                           this.decoders.add(sig);
-                           if (AccessFlags.PUBLIC.isSet(cls.getAccessFlags()) && AccessFlags.PUBLIC.isSet(m.getAccessFlags())) {
-                              this.removableDecoders.add(sig);
-                           }
+        hashes.removeIf(s -> !owners.contains(Signatures.owner(s)));
+        decoders.removeIf(s -> !owners.contains(Signatures.owner(s)));
+        removableDecoders.retainAll(decoders);
+        guards.keySet().removeIf(s -> !owners.contains(Signatures.owner(s)));
+        removableHashes.addAll(hashes);
+        removableGuards.addAll(guards.keySet());
+
+        for (ClassDef cls : dex.classes().values()) {
+            for (Method m : cls.getMethods()) {
+                if (!isPlainStaticHelper(m)) continue;
+                String sig = Signatures.of(m);
+                if (hash(m)) {
+                    hashes.add(sig);
+                    if (ProxyAccess.hasHarmlessInitializer(dex, cls.getType(), "")) {
+                        removableHashes.add(sig);
+                    }
+                }
+                Guard guard = guard(m);
+                if (guard != null) {
+                    Field field = dex.fields().get(guard.field());
+                    if (field != null && ProxyAccess.member(dex, field, cls.getType(), false)) {
+                        guards.put(sig, guard);
+                        if (ProxyAccess.hasHarmlessInitializer(dex, cls.getType(), "")
+                                && ProxyAccess.hasHarmlessInitializer(dex, field.getDefiningClass(), "")) {
+                            removableGuards.add(sig);
                         }
-                     }
-
-                     if (descriptor(m).equals("()I")
-                        && m.getImplementation().getRegisterCount() == 2
-                        && code.size() == 4
-                        && code.get(0).getOpcode() == Opcode.CONST
-                        && reg(code.get(0)) == 0
-                        && code.get(1).getOpcode() == Opcode.SGET
-                        && reg(code.get(1)) == 1
-                        && code.get(2).getOpcode() == Opcode.XOR_INT_2ADDR
-                        && Arrays.equals(registers(code.get(2)), new int[]{0, 1})
-                        && code.get(3).getOpcode() == Opcode.RETURN
-                        && reg(code.get(3)) == 0) {
-                        this.guards
-                           .put(
-                              sig,
-                              new NpHelpers.Guard(
-                                 Signatures.of((FieldReference)((ReferenceInstruction)code.get(1)).getReference()),
-                                 ((NarrowLiteralInstruction)code.get(0)).getNarrowLiteral()
-                              )
-                           );
-                     }
-                  }
-               }
+                    }
+                }
             }
-         }
-      }
+        }
+    }
 
-      for (String hash : this.hashes) {
-         String owner = hash.substring(0, hash.indexOf("->"));
-         if (this.decoders.stream().anyMatch(s -> s.startsWith(owner + "->")) && this.guards.keySet().stream().anyMatch(s -> s.startsWith(owner + "->"))) {
-            this.owners.add(owner);
-         }
-      }
+    private static boolean isPlainStaticHelper(Method m) {
+        int flags = m.getAccessFlags();
+        return m.getImplementation() != null
+                && AccessFlags.STATIC.isSet(flags)
+                && !AccessFlags.SYNCHRONIZED.isSet(flags)
+                && !AccessFlags.DECLARED_SYNCHRONIZED.isSet(flags)
+                && m.getImplementation().getTryBlocks().isEmpty();
+    }
 
-      this.hashes.removeIf(s -> !this.owners.contains(s.substring(0, s.indexOf("->"))));
-      this.decoders.removeIf(s -> !this.owners.contains(s.substring(0, s.indexOf("->"))));
-      this.removableDecoders.retainAll(this.decoders);
-      this.guards.keySet().removeIf(s -> !this.owners.contains(s.substring(0, s.indexOf("->"))));
-      this.removableHashes.addAll(this.hashes);
-      this.removableGuards.addAll(this.guards.keySet());
+    private static boolean seedHash(Method m, List<Instruction> code) {
+        return descriptor(m).equals("(Ljava/lang/Object;)I")
+                && m.getImplementation().getRegisterCount() == 2
+                && code.size() == 3
+                && code.get(0).getOpcode() == Opcode.INVOKE_VIRTUAL
+                && Arrays.equals(registers(code.get(0)), new int[]{1})
+                && Signatures.of((MethodReference) ((ReferenceInstruction) code.get(0)).getReference())
+                .equals("Ljava/lang/Object;->hashCode()I")
+                && code.get(1).getOpcode() == Opcode.MOVE_RESULT && reg(code.get(1)) == 0
+                && code.get(2).getOpcode() == Opcode.RETURN && reg(code.get(2)) == 0;
+    }
 
-      for (ClassDef cls : dex.classes().values()) {
-         for (Method m : cls.getMethods()) {
-            if (m.getImplementation() != null
-               && AccessFlags.STATIC.isSet(m.getAccessFlags())
-               && !AccessFlags.SYNCHRONIZED.isSet(m.getAccessFlags())
-               && !AccessFlags.DECLARED_SYNCHRONIZED.isSet(m.getAccessFlags())
-               && m.getImplementation().getTryBlocks().isEmpty()) {
-               String sig = Signatures.of(m);
-               if (NpHelpers.hash(m)) {
-                  this.hashes.add(sig);
-                  if (NpStringCalls.initializationSafe(dex, cls.getType(), "")) {
-                     this.removableHashes.add(sig);
-                  }
-               }
+    private static boolean seedDecoder(ClassDef cls, Method m, List<Instruction> code) {
+        return descriptor(m).equals("([SIII)Ljava/lang/String;")
+                && m.getImplementation().getRegisterCount() == 7
+                && code.size() == 13
+                && NpDecoderShape.matches(m);
+    }
 
-               NpHelpers.Guard guard = NpHelpers.guard(m);
-               if (guard != null) {
-                  Field field = dex.fields().get(guard.field());
-                  if (field != null && ProxyAccess.member(dex, field, cls.getType(), false)) {
-                     this.guards.put(sig, guard);
-                     if (NpStringCalls.initializationSafe(dex, cls.getType(), "") && NpStringCalls.initializationSafe(dex, field.getDefiningClass(), "")) {
-                        this.removableGuards.add(sig);
-                     }
-                  }
-               }
-            }
-         }
-      }
-   }
+    private static Guard seedGuard(Method m, List<Instruction> code) {
+        if (!descriptor(m).equals("()I")
+                || m.getImplementation().getRegisterCount() != 2
+                || code.size() != 4
+                || code.get(0).getOpcode() != Opcode.CONST || reg(code.get(0)) != 0
+                || code.get(1).getOpcode() != Opcode.SGET || reg(code.get(1)) != 1
+                || code.get(2).getOpcode() != Opcode.XOR_INT_2ADDR || !Arrays.equals(registers(code.get(2)), new int[]{0, 1})
+                || code.get(3).getOpcode() != Opcode.RETURN || reg(code.get(3)) != 0) {
+            return null;
+        }
+        return new Guard(
+                Signatures.of((FieldReference) ((ReferenceInstruction) code.get(1)).getReference()),
+                ((NarrowLiteralInstruction) code.get(0)).getNarrowLiteral());
+    }
 
-   public static String descriptor(Method m) {
-      return "(" + String.join("", m.getParameterTypes()) + ")" + m.getReturnType();
-   }
+    public static String descriptor(Method m) {
+        return Signatures.proto(m);
+    }
 
-   public static int reg(Instruction i) {
-      return ((OneRegisterInstruction)i).getRegisterA();
-   }
+    public static int reg(Instruction insn) {
+        return ((OneRegisterInstruction) insn).getRegisterA();
+    }
 
-   public static int[] registers(Instruction i) {
-      if (i instanceof VariableRegisterInstruction) {
-         return ConstantEvaluator.arguments(i);
-      } else if (i instanceof ThreeRegisterInstruction t) {
-         return new int[]{t.getRegisterA(), t.getRegisterB(), t.getRegisterC()};
-      } else if (i instanceof TwoRegisterInstruction t) {
-         return new int[]{t.getRegisterA(), t.getRegisterB()};
-      } else {
-         return i instanceof OneRegisterInstruction t ? new int[]{t.getRegisterA()} : new int[0];
-      }
-   }
+    public static int[] registers(Instruction insn) {
+        if (insn instanceof VariableRegisterInstruction) return ConstantEvaluator.arguments(insn);
+        if (insn instanceof ThreeRegisterInstruction t) return new int[]{t.getRegisterA(), t.getRegisterB(), t.getRegisterC()};
+        if (insn instanceof TwoRegisterInstruction t) return new int[]{t.getRegisterA(), t.getRegisterB()};
+        return insn instanceof OneRegisterInstruction t ? new int[]{t.getRegisterA()} : new int[0];
+    }
 
-   private static List<String> fingerprint(List<Instruction> code) {
-      List<String> result = new ArrayList<>();
-
-      for (Instruction i : code) {
-         String s = i.getOpcode().name + " " + Arrays.toString(registers(i));
-         if (i instanceof NarrowLiteralInstruction n) {
-            s = s + " #" + n.getNarrowLiteral();
-         }
-
-         if (i instanceof ReferenceInstruction r) {
-            if (r.getReference() instanceof MethodReference m) {
-               s = s + " " + Signatures.of(m);
-            } else if (r.getReference() instanceof TypeReference t) {
-               s = s + " " + t.getType();
+    static List<Instruction> straight(Method method) {
+        CodeGraph graph = new CodeGraph(method.getImplementation());
+        if (graph.size() > 128) return List.of();
+        List<Instruction> result = new ArrayList<>();
+        Set<Integer> visited = new HashSet<>();
+        int pc = 0;
+        while (pc < graph.size() && visited.add(pc)) {
+            Instruction insn = graph.at(pc);
+            Opcode op = insn.getOpcode();
+            if (CodeGraph.isGoto(op)) {
+                pc = graph.successors(pc).get(0);
+            } else if (op == Opcode.NOP) {
+                pc++;
             } else {
-               s = s + " ?";
+                if (CodeGraph.isIf(op) || CodeGraph.isSwitch(op) || graph.isPayload(pc)) return List.of();
+                result.add(insn);
+                if (CodeGraph.isReturn(op)) return result;
+                if (!op.canContinue()) return List.of();
+                pc++;
             }
-         }
+        }
+        return List.of();
+    }
 
-         result.add(s);
-      }
+    static boolean hash(Method method) {
+        if (!descriptor(method).equals("(Ljava/lang/Object;)I")) return false;
+        List<Instruction> code = straight(method);
+        BitSet parameter = new BitSet();
+        BitSet result = new BitSet();
+        parameter.set(method.getImplementation().getRegisterCount() - 1);
+        boolean invoked = false;
+        boolean pending = false;
 
-      return result;
-   }
-
-   public record Guard(String field, int key) {
-   }
-
-   static List<Instruction> straight(Method method) {
-      CodeGraph graph = new CodeGraph(method.getImplementation());
-      if (graph.size() > 128) {
-         return List.of();
-      }
-
-      List<Instruction> result = new ArrayList<>();
-      Set<Integer> visited = new HashSet<>();
-      int pc = 0;
-
-      while (pc < graph.size() && visited.add(pc)) {
-         Instruction i = graph.at(pc);
-         Opcode op = i.getOpcode();
-         if (CodeGraph.isGoto(op)) {
-            pc = graph.successors(pc).get(0);
-         } else if (op == Opcode.NOP) {
-            pc++;
-         } else {
-            if (CodeGraph.isIf(op) || CodeGraph.isSwitch(op) || graph.isPayload(pc)) {
-               return List.of();
-            }
-
-            result.add(i);
-            if (op.name.startsWith("return")) {
-               return result;
-            }
-
-            if (!op.canContinue()) {
-               return List.of();
-            }
-
-            pc++;
-         }
-      }
-
-      return List.of();
-   }
-
-   static boolean hash(Method method) {
-      if (!NpHelpers.descriptor(method).equals("(Ljava/lang/Object;)I")) {
-         return false;
-      }
-
-      List<Instruction> code = straight(method);
-      BitSet parameter = new BitSet();
-      BitSet result = new BitSet();
-      parameter.set(method.getImplementation().getRegisterCount() - 1);
-      boolean invoked = false;
-      boolean pending = false;
-
-      for (Instruction i : code) {
-         Opcode op = i.getOpcode();
-         if (op != Opcode.MOVE_OBJECT && op != Opcode.MOVE_OBJECT_16 && op != Opcode.MOVE_OBJECT_FROM16) {
-            if (op != Opcode.MOVE && op != Opcode.MOVE_16 && op != Opcode.MOVE_FROM16) {
-               if ((op == Opcode.INVOKE_VIRTUAL || op == Opcode.INVOKE_VIRTUAL_RANGE)
-                  && i instanceof ReferenceInstruction r
-                  && r.getReference() instanceof MethodReference m
-                  && Signatures.of(m).equals("Ljava/lang/Object;->hashCode()I")
-                  && !invoked) {
-                  int[] args = ConstantEvaluator.arguments(i);
-                  if (args.length == 1 && parameter.get(args[0])) {
-                     pending = true;
-                     invoked = true;
-                     continue;
-                  }
-
-                  return false;
-               }
-
-               if (op != Opcode.MOVE_RESULT || !pending) {
-                  if (op != Opcode.RETURN) {
-                     return false;
-                  }
-
-                  return invoked && result.get(NpHelpers.reg(i));
-               }
-
-               result.set(NpHelpers.reg(i));
-               parameter.clear(NpHelpers.reg(i));
+        for (Instruction insn : code) {
+            Opcode op = insn.getOpcode();
+            if (CodeGraph.isObjectMove(op)) {
+                TwoRegisterInstruction move = (TwoRegisterInstruction) insn;
+                if (!parameter.get(move.getRegisterB())) return false;
+                parameter.set(move.getRegisterA());
+                result.clear(move.getRegisterA());
+                pending = false;
+            } else if (CodeGraph.isIntMove(op)) {
+                TwoRegisterInstruction move = (TwoRegisterInstruction) insn;
+                if (!result.get(move.getRegisterB())) return false;
+                result.set(move.getRegisterA());
+                parameter.clear(move.getRegisterA());
+                pending = false;
+            } else if ((op == Opcode.INVOKE_VIRTUAL || op == Opcode.INVOKE_VIRTUAL_RANGE)
+                    && insn instanceof ReferenceInstruction r
+                    && r.getReference() instanceof MethodReference m
+                    && Signatures.of(m).equals("Ljava/lang/Object;->hashCode()I")
+                    && !invoked) {
+                int[] args = ConstantEvaluator.arguments(insn);
+                if (args.length != 1 || !parameter.get(args[0])) return false;
+                pending = true;
+                invoked = true;
+            } else if (op == Opcode.MOVE_RESULT && pending) {
+                result.set(reg(insn));
+                parameter.clear(reg(insn));
+                pending = false;
+            } else if (op == Opcode.RETURN) {
+                return invoked && result.get(reg(insn));
             } else {
-               TwoRegisterInstruction move = (TwoRegisterInstruction)i;
-               if (!result.get(move.getRegisterB())) {
-                  return false;
-               }
-
-               result.set(move.getRegisterA());
-               parameter.clear(move.getRegisterA());
+                return false;
             }
-         } else {
-            TwoRegisterInstruction move = (TwoRegisterInstruction)i;
-            if (!parameter.get(move.getRegisterB())) {
-               return false;
+        }
+        return false;
+    }
+
+    static Guard guard(Method method) {
+        if (!descriptor(method).equals("()I")) return null;
+        IntegerExpressions expressions = new IntegerExpressions((register, bits) -> null);
+        FieldReference field = null;
+        for (Instruction insn : straight(method)) {
+            if (insn.getOpcode() == Opcode.SGET && insn instanceof ReferenceInstruction r && r.getReference() instanceof FieldReference f) {
+                if (field != null || !f.getType().equals("I")) return null;
+                field = f;
+                expressions.symbolicInt(reg(insn), -1);
+            } else if (insn.getOpcode() == Opcode.RETURN) {
+                if (field == null) return null;
+                IntegerExpressions.Expr value = expressions.readInt(reg(insn));
+                if (value != null
+                        && IntegerExpressions.simplify(value) instanceof IntegerExpressions.Binary b
+                        && b.op().equals("xor")
+                        && b.left() instanceof IntegerExpressions.Var v
+                        && v.register() == -1 && v.bits() == 32
+                        && b.right() instanceof IntegerExpressions.Literal literal) {
+                    return new Guard(Signatures.of(field), (int) literal.value());
+                }
+                return null;
+            } else if (expressions.step(insn) == null) {
+                return null;
             }
-
-            parameter.set(move.getRegisterA());
-            result.clear(move.getRegisterA());
-         }
-
-         pending = false;
-      }
-
-      return false;
-   }
-
-   static NpHelpers.Guard guard(Method method) {
-      if (!NpHelpers.descriptor(method).equals("()I")) {
-         return null;
-      }
-
-      IntegerExpressions expressions = new IntegerExpressions((register, bits) -> null);
-      FieldReference field = null;
-
-      for (Instruction i : straight(method)) {
-         if (i.getOpcode() == Opcode.SGET && i instanceof ReferenceInstruction r && r.getReference() instanceof FieldReference f) {
-            if (field != null || !f.getType().equals("I")) {
-               return null;
-            }
-
-            field = f;
-            expressions.symbolicInt(NpHelpers.reg(i), -1);
-         } else {
-            if (i.getOpcode() == Opcode.RETURN) {
-               if (field == null) {
-                  return null;
-               }
-
-               IntegerExpressions.Expr value = expressions.readInt(NpHelpers.reg(i));
-               if (value == null) {
-                  return null;
-               }
-
-               if (IntegerExpressions.simplify(value) instanceof IntegerExpressions.Binary b
-                  && b.op().equals("xor")
-                  && b.left() instanceof IntegerExpressions.Var v
-                  && v.register() == -1
-                  && v.bits() == 32
-                  && b.right() instanceof IntegerExpressions.Literal literal) {
-                  return new NpHelpers.Guard(Signatures.of(field), (int)literal.value());
-               }
-
-               return null;
-            }
-
-            if (expressions.step(i) == null) {
-               return null;
-            }
-         }
-      }
-
-      return null;
-   }
+        }
+        return null;
+    }
 }

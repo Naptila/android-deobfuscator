@@ -61,7 +61,7 @@ public final class ApkArchive implements AutoCloseable {
     public List<String> removedSignatures() { return List.copyOf(removedSignatures); }
 
     public void write(Path output, DexFile transformed) throws IOException {
-        OutputFiles.checkNew(output);
+        Path normalized = OutputFiles.checkNew(output);
         Map<String, List<ClassDef>> partition = new LinkedHashMap<>();
         dexes.keySet().forEach(name -> partition.put(name, new ArrayList<>()));
         for (ClassDef cls : transformed.getClasses()) {
@@ -69,11 +69,11 @@ public final class ApkArchive implements AutoCloseable {
             if (owner == null) throw new IOException("Cannot assign generated class to an original DEX: " + cls.getType());
             partition.get(owner).add(cls);
         }
-        Path work = Files.createTempDirectory(output.getParent(), ".deobfuscator-apk-");
+        Path work = Files.createTempDirectory(normalized.getParent(), ".deobfuscator-apk-");
         try {
             Map<String, Path> replacements = new LinkedHashMap<>();
             for (var entry : partition.entrySet()) {
-                Path file = work.resolve(entry.getKey()); // Only validated, root-level DEX names.
+                Path file = work.resolve(entry.getKey());
                 DexFiles.write(file, new ImmutableDexFile(dexes.get(entry.getKey()).getOpcodes(), entry.getValue()));
                 replacements.put(entry.getKey(), file);
             }
@@ -115,7 +115,7 @@ public final class ApkArchive implements AutoCloseable {
                     out.closeEntry();
                 }
             }
-            Files.move(packed, output);
+            Files.move(packed, normalized);
         } finally {
             try (var files = Files.list(work)) {
                 for (Path file : files.toList()) Files.deleteIfExists(file);

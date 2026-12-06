@@ -2,7 +2,6 @@ package me.naptila.deobfuscator.cli;
 
 import java.io.PrintStream;
 import java.util.ServiceConfigurationError;
-import me.naptila.deobfuscator.app.*;
 import me.naptila.deobfuscator.app.DeobfuscationRunner;
 import me.naptila.deobfuscator.app.Deobfuscator;
 import me.naptila.deobfuscator.app.FileRunResult;
@@ -12,17 +11,20 @@ import me.naptila.deobfuscator.transform.TransformerRegistry;
 
 public final class Main {
     private Main() {}
+
     public static void main(String[] args) {
         int status = run(args, System.out, System.err);
         if (status != 0) System.exit(status);
     }
+
     public static int run(String[] args, PrintStream out, PrintStream err) {
         try {
             CliArguments arguments = CliArguments.parse(args);
             if (arguments.help()) { help(out); return 0; }
             TransformerRegistry registry = TransformerRegistry.discover();
             if (arguments.list()) {
-                registry.providers().stream().filter(provider -> !provider.internal())
+                registry.providers().stream()
+                        .filter(provider -> !provider.internal())
                         .forEach(provider -> out.println(provider.id() + "  " + provider.description()));
                 return 0;
             }
@@ -31,12 +33,15 @@ public final class Main {
             DexEngine.Result result = files.result();
             long incomplete = result.methods().stream().filter(m -> !m.converged() && !m.rolledBack()).count();
             out.printf("%s: %d methods changed, %d methods rolled back, %d hit round limit.%n",
-                    config.dryRun() ? "Dry run" : "Wrote " + config.output(), result.changedMethods(), result.failedMethods(), incomplete);
+                    config.dryRun() ? "Dry run" : "Wrote " + config.output(),
+                    result.changedMethods(), result.failedMethods(), incomplete);
             if (config.report() != null) out.println("Report: " + config.report());
             if (result.dexEdits() != 0) out.println("DEX-level cleanup edits: " + result.dexEdits());
             if (files.apk()) {
                 out.println("APK DEX entries (analyzed together): " + String.join(", ", files.dexEntries()));
-                if (!config.dryRun()) out.println("Output APK is UNSIGNED. Re-sign before installation; the original signature is not retained.");
+                if (!config.dryRun()) {
+                    out.println("Output APK is UNSIGNED. Re-sign before installation; the original signature is not retained.");
+                }
             }
             return result.failedMethods() > 0 || incomplete > 0 ? 2 : 0;
         } catch (Exception | ServiceConfigurationError error) {
@@ -44,6 +49,7 @@ public final class Main {
             return 1;
         }
     }
+
     private static void help(PrintStream out) {
         out.println("""
                 Usage: deobfuscator --config config.yml [overrides]

@@ -1,10 +1,19 @@
 package me.naptila.deobfuscator.dex;
 
-import java.util.*;
-import org.jf.dexlib2.iface.*;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.TreeMap;
+import java.util.function.Function;
+import org.jf.dexlib2.iface.ClassDef;
+import org.jf.dexlib2.iface.DexFile;
+import org.jf.dexlib2.iface.Field;
+import org.jf.dexlib2.iface.Method;
 import org.jf.dexlib2.immutable.ImmutableDexFile;
 
-/** Immutable original-input snapshot, shared by all method transactions in one run. */
+/** Immutable original-input snapshot shared by all method transactions in one run. */
 public final class DexContext {
     private final ImmutableDexFile original;
     private final Map<String, ClassDef> classes;
@@ -12,15 +21,6 @@ public final class DexContext {
     private final Map<String, Field> fields;
     private final Map<Class<?>, Object> analyses = new HashMap<>();
     private final TransformationEvidence evidence = new TransformationEvidence();
-
-    /** Mutable transaction journal, deliberately separate from immutable input analyses. */
-    public TransformationEvidence evidence() { return evidence; }
-
-    /** Input-scoped analysis cache. Values must describe only this immutable original input. */
-    public synchronized <T> T analysis(Class<T> type, java.util.function.Function<DexContext, T> factory) {
-        if (!analyses.containsKey(type)) analyses.put(type, Objects.requireNonNull(factory.apply(this)));
-        return type.cast(analyses.get(type));
-    }
 
     public DexContext(DexFile dex) {
         original = ImmutableDexFile.of(dex);
@@ -37,11 +37,19 @@ public final class DexContext {
         fields = Collections.unmodifiableMap(fieldIndex);
     }
 
+    /** Mutable transaction journal, deliberately separate from immutable input analyses. */
+    public TransformationEvidence evidence() { return evidence; }
+
+    /** Input-scoped analysis cache. Values must describe only this immutable original input. */
+    public synchronized <T> T analysis(Class<T> type, Function<DexContext, T> factory) {
+        if (!analyses.containsKey(type)) analyses.put(type, Objects.requireNonNull(factory.apply(this)));
+        return type.cast(analyses.get(type));
+    }
+
     public DexFile original() { return original; }
     public Map<String, ClassDef> classes() { return classes; }
     public Map<String, Method> methods() { return methods; }
     public Map<String, Field> fields() { return fields; }
-    public Optional<ClassDef> findClass(String descriptor) { return Optional.ofNullable(classes.get(descriptor)); }
     public Optional<Method> findMethod(String signature) { return Optional.ofNullable(methods.get(signature)); }
     public Optional<Field> findField(String signature) { return Optional.ofNullable(fields.get(signature)); }
 }

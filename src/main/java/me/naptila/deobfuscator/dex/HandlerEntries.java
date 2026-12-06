@@ -29,14 +29,14 @@ public final class HandlerEntries {
             Set<BuilderTryBlock> redirect = Collections.newSetFromMap(new IdentityHashMap<>());
             for (BuilderTryBlock block : blocks)
                 if (graph.index(block.exceptionHandler.getHandlerCodeAddress()) == entry) redirect.add(block);
-            code.addInstruction(body, Edits.copy(graph.at(entry), graph.registers()));
+            code.addInstruction(body, Edits.copy(graph.at(entry)));
             Label destination = code.newLabelForIndex(body);
             List<BuilderTryBlock> replacement = new ArrayList<>();
             for (BuilderTryBlock block : blocks)
                 replacement.add(redirect.contains(block)
                         ? new BuilderTryBlock(block.start, block.end, block.exceptionHandler.getExceptionType(), destination) : block);
             context.replaceCode(new ImmutableMethodImplementation(code.getRegisterCount(), code.getInstructions(), replacement, code.getDebugItems()));
-            return 1; // The old stub is now unreachable; rebuild all indices before another entry.
+            return 1;
         }
         return 0;
     }

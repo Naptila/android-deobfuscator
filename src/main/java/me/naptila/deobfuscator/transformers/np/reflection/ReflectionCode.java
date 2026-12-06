@@ -1,43 +1,118 @@
 package me.naptila.deobfuscator.transformers.np.reflection;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
 import me.naptila.deobfuscator.dex.Edits;
 import me.naptila.deobfuscator.dex.MemberResolver;
 import me.naptila.deobfuscator.transformers.np.support.ProxyInstructions;
-
-import java.util.*;
-import me.naptila.deobfuscator.dex.*;
-import org.jf.dexlib2.*;
-import org.jf.dexlib2.builder.*;
-import org.jf.dexlib2.builder.instruction.*;
-import org.jf.dexlib2.iface.*;
-import org.jf.dexlib2.iface.reference.*;
-import org.jf.dexlib2.immutable.*;
-import org.jf.dexlib2.immutable.reference.*;
+import org.jf.dexlib2.AccessFlags;
+import org.jf.dexlib2.Opcode;
+import org.jf.dexlib2.builder.MethodImplementationBuilder;
+import org.jf.dexlib2.builder.instruction.BuilderInstruction10x;
+import org.jf.dexlib2.builder.instruction.BuilderInstruction11x;
+import org.jf.dexlib2.builder.instruction.BuilderInstruction12x;
+import org.jf.dexlib2.builder.instruction.BuilderInstruction21c;
+import org.jf.dexlib2.builder.instruction.BuilderInstruction21t;
+import org.jf.dexlib2.builder.instruction.BuilderInstruction22c;
+import org.jf.dexlib2.builder.instruction.BuilderInstruction22t;
+import org.jf.dexlib2.builder.instruction.BuilderInstruction23x;
+import org.jf.dexlib2.builder.instruction.BuilderInstruction35c;
+import org.jf.dexlib2.builder.instruction.BuilderInstruction3rc;
+import org.jf.dexlib2.iface.Method;
+import org.jf.dexlib2.iface.reference.FieldReference;
+import org.jf.dexlib2.iface.reference.MethodReference;
+import org.jf.dexlib2.iface.reference.Reference;
+import org.jf.dexlib2.immutable.ImmutableMethod;
+import org.jf.dexlib2.immutable.ImmutableMethodParameter;
+import org.jf.dexlib2.immutable.reference.ImmutableMethodReference;
+import org.jf.dexlib2.immutable.reference.ImmutableTypeReference;
 
 /** Small, named call adapters. Failed argument guards use the original reflection semantics. */
 final class ReflectionCode {
+    private static final int SYNTHETIC_PUBLIC_STATIC =
+            AccessFlags.PUBLIC.getValue() | AccessFlags.STATIC.getValue() | AccessFlags.SYNTHETIC.getValue();
+
+    private ReflectionCode() {}
+
     static String box(String type) {
         return switch (type) {
-            case "Z" -> "Ljava/lang/Boolean;"; case "B" -> "Ljava/lang/Byte;"; case "S" -> "Ljava/lang/Short;";
-            case "C" -> "Ljava/lang/Character;"; case "I" -> "Ljava/lang/Integer;"; case "J" -> "Ljava/lang/Long;";
-            case "F" -> "Ljava/lang/Float;"; case "D" -> "Ljava/lang/Double;"; default -> type;
+            case "Z" -> "Ljava/lang/Boolean;";
+            case "B" -> "Ljava/lang/Byte;";
+            case "S" -> "Ljava/lang/Short;";
+            case "C" -> "Ljava/lang/Character;";
+            case "I" -> "Ljava/lang/Integer;";
+            case "J" -> "Ljava/lang/Long;";
+            case "F" -> "Ljava/lang/Float;";
+            case "D" -> "Ljava/lang/Double;";
+            default -> type;
         };
     }
+
     static String unbox(String type) {
-        return switch (type) { case "Z" -> "booleanValue"; case "B" -> "byteValue"; case "S" -> "shortValue";
-            case "C" -> "charValue"; case "I" -> "intValue"; case "J" -> "longValue"; case "F" -> "floatValue"; case "D" -> "doubleValue"; default -> throw new IllegalArgumentException(type); };
+        return switch (type) {
+            case "Z" -> "booleanValue";
+            case "B" -> "byteValue";
+            case "S" -> "shortValue";
+            case "C" -> "charValue";
+            case "I" -> "intValue";
+            case "J" -> "longValue";
+            case "F" -> "floatValue";
+            case "D" -> "doubleValue";
+            default -> throw new IllegalArgumentException(type);
+        };
     }
-    static boolean reference(String type) { return type.startsWith("L") || type.startsWith("["); }
-    static ImmutableMethodReference ref(String owner, String name, List<String> params, String ret) { return new ImmutableMethodReference(owner, name, params, ret); }
-    static void invoke(MethodImplementationBuilder b, Opcode op, int start, int count, MethodReference ref) {
+
+    static boolean reference(String type) {
+        return type.startsWith("L") || type.startsWith("[");
+    }
+
+    static Opcode memberInvokeOpcode(MemberResolver.Member resolved) {
+        if (AccessFlags.STATIC.isSet(resolved.flags())) return Opcode.INVOKE_STATIC_RANGE;
+        if (AccessFlags.PRIVATE.isSet(resolved.flags())) return Opcode.INVOKE_DIRECT_RANGE;
+        if (AccessFlags.INTERFACE.isSet(resolved.ownerFlags())) return Opcode.INVOKE_INTERFACE_RANGE;
+        return Opcode.INVOKE_VIRTUAL_RANGE;
+    }
+
+    static Opcode fieldGetOpcode(String type, boolean isStatic) {
+        String suffix = reference(type) ? "_OBJECT"
+                : ProxyInstructions.wide(type) ? "_WIDE"
+                : switch (type) {
+                    case "Z" -> "_BOOLEAN";
+                    case "B" -> "_BYTE";
+                    case "C" -> "_CHAR";
+                    case "S" -> "_SHORT";
+                    default -> "";
+                };
+        return Opcode.valueOf((isStatic ? "SGET" : "IGET") + suffix);
+    }
+
+    static Opcode moveResultOpcode(String type) {
+        return reference(type) ? Opcode.MOVE_RESULT_OBJECT
+                : ProxyInstructions.wide(type) ? Opcode.MOVE_RESULT_WIDE : Opcode.MOVE_RESULT;
+    }
+
+    static ImmutableMethodReference ref(String owner, String name, List<String> params, String ret) {
+        return new ImmutableMethodReference(owner, name, params, ret);
+    }
+
+    private static void invoke(MethodImplementationBuilder b, Opcode op, int start, int count, MethodReference ref) {
         b.addInstruction(new BuilderInstruction3rc(op, start, count, ref));
     }
-    static void cast(MethodImplementationBuilder b, int reg, String type) { b.addInstruction(new BuilderInstruction21c(Opcode.CHECK_CAST, reg, new ImmutableTypeReference(type))); }
-    static void branch(MethodImplementationBuilder b, Opcode op, int reg, String label) { b.addInstruction(new BuilderInstruction21t(op, reg, b.getLabel(label))); }
-    static Method method(String owner, String name, ReflectionModel.Entry entry, MethodImplementationBuilder b) {
-        return new ImmutableMethod(owner, name, entry.dispatcher().getParameters(), ReflectionModel.OBJECT,
-                AccessFlags.PUBLIC.getValue() | AccessFlags.STATIC.getValue() | AccessFlags.SYNTHETIC.getValue(), Set.of(), Set.of(), b.getMethodImplementation());
+
+    private static void cast(MethodImplementationBuilder b, int reg, String type) {
+        b.addInstruction(new BuilderInstruction21c(Opcode.CHECK_CAST, reg, new ImmutableTypeReference(type)));
     }
+
+    private static void branch(MethodImplementationBuilder b, Opcode op, int reg, String label) {
+        b.addInstruction(new BuilderInstruction21t(op, reg, b.getLabel(label)));
+    }
+
+    private static Method method(String owner, String name, ReflectionModel.Entry entry, MethodImplementationBuilder b) {
+        return new ImmutableMethod(owner, name, entry.dispatcher().getParameters(), ReflectionModel.OBJECT,
+                SYNTHETIC_PUBLIC_STATIC, Set.of(), Set.of(), b.getMethodImplementation());
+    }
+
     static Method string(String name, ReflectionModel.Entry entry) {
         var b = new MethodImplementationBuilder(4);
         // The incoming ID is deliberately ignored; this getter has one fixed cache slot.
@@ -48,13 +123,16 @@ final class ReflectionCode {
         b.addInstruction(Edits.constant(1, entry.target().text()));
         if (!entry.target().interned()) {
             b.addInstruction(new BuilderInstruction21c(Opcode.NEW_INSTANCE, 2, new ImmutableTypeReference(ReflectionModel.STRING)));
-            b.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_DIRECT, 2, 2, 1, 0, 0, 0, ref(ReflectionModel.STRING, "<init>", List.of(ReflectionModel.STRING), "V")));
+            b.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_DIRECT, 2, 2, 1, 0, 0, 0,
+                    ref(ReflectionModel.STRING, "<init>", List.of(ReflectionModel.STRING), "V")));
             b.addInstruction(new BuilderInstruction12x(Opcode.MOVE_OBJECT, 1, 2));
         }
         invoke(b, Opcode.INVOKE_STATIC_RANGE, 0, 2, entry.put());
-        b.addLabel("return"); b.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 1));
+        b.addLabel("return");
+        b.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 1));
         return method(entry.dispatcher().getDefiningClass(), name, entry, b);
     }
+
     static Method cachedString(String name, ReflectionModel.Entry entry) {
         var b = new MethodImplementationBuilder(4); // v2: cache key, v3: plaintext
         invoke(b, Opcode.INVOKE_STATIC_RANGE, 2, 1, entry.get());
@@ -63,15 +141,21 @@ final class ReflectionCode {
         branch(b, Opcode.IF_NEZ, 0, "return");
         if (!entry.target().interned()) {
             b.addInstruction(new BuilderInstruction21c(Opcode.NEW_INSTANCE, 0, new ImmutableTypeReference(ReflectionModel.STRING)));
-            b.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_DIRECT, 2, 0, 3, 0, 0, 0, ref(ReflectionModel.STRING, "<init>", List.of(ReflectionModel.STRING), "V")));
-        } else b.addInstruction(ProxyInstructions.move(0, 3, ReflectionModel.STRING));
+            b.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_DIRECT, 2, 0, 3, 0, 0, 0,
+                    ref(ReflectionModel.STRING, "<init>", List.of(ReflectionModel.STRING), "V")));
+        } else {
+            b.addInstruction(ProxyInstructions.move(0, 3, ReflectionModel.STRING));
+        }
         b.addInstruction(ProxyInstructions.move(3, 0, ReflectionModel.STRING));
         invoke(b, Opcode.INVOKE_STATIC_RANGE, 2, 2, entry.put());
-        b.addLabel("return"); b.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 0));
+        b.addLabel("return");
+        b.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 0));
         return new ImmutableMethod(entry.dispatcher().getDefiningClass(), name,
-                List.of(new ImmutableMethodParameter("I", Set.of(), "id"), new ImmutableMethodParameter(ReflectionModel.STRING, Set.of(), "text")), ReflectionModel.STRING,
-                AccessFlags.PUBLIC.getValue() | AccessFlags.STATIC.getValue() | AccessFlags.SYNTHETIC.getValue(), Set.of(), Set.of(), b.getMethodImplementation());
+                List.of(new ImmutableMethodParameter("I", Set.of(), "id"),
+                        new ImmutableMethodParameter(ReflectionModel.STRING, Set.of(), "text")),
+                ReflectionModel.STRING, SYNTHETIC_PUBLIC_STATIC, Set.of(), Set.of(), b.getMethodImplementation());
     }
+
     static Method typed(String owner, String name, Reference member, MemberResolver.Member resolved) {
         boolean isStatic = AccessFlags.STATIC.isSet(resolved.flags());
         MethodReference target = member instanceof MethodReference m ? m : null;
@@ -83,22 +167,19 @@ final class ReflectionCode {
         if (words > 255) return null;
         String result = target != null ? target.getReturnType() : field.getType();
         var b = new MethodImplementationBuilder(words + 2);
-        if (target != null) {
-            Opcode op = isStatic ? Opcode.INVOKE_STATIC_RANGE : AccessFlags.PRIVATE.isSet(resolved.flags()) ? Opcode.INVOKE_DIRECT_RANGE
-                    : AccessFlags.INTERFACE.isSet(resolved.ownerFlags()) ? Opcode.INVOKE_INTERFACE_RANGE : Opcode.INVOKE_VIRTUAL_RANGE;
-            invoke(b, op, 2, words, target);
-            if (!result.equals("V")) b.addInstruction(new BuilderInstruction11x(reference(result) ? Opcode.MOVE_RESULT_OBJECT : ProxyInstructions.wide(result) ? Opcode.MOVE_RESULT_WIDE : Opcode.MOVE_RESULT, 0));
-        } else {
-            String suffix = reference(result) ? "_OBJECT" : ProxyInstructions.wide(result) ? "_WIDE" : switch(result) { case "Z" -> "_BOOLEAN"; case "B" -> "_BYTE"; case "C" -> "_CHAR"; case "S" -> "_SHORT"; default -> ""; };
-            Opcode op = Opcode.valueOf((isStatic ? "SGET" : "IGET") + suffix);
-            b.addInstruction(isStatic ? new BuilderInstruction21c(op, 0, field) : new BuilderInstruction22c(op, 0, 2, field));
-        }
-        b.addInstruction(result.equals("V") ? new BuilderInstruction10x(Opcode.RETURN_VOID) : new BuilderInstruction11x(reference(result) ? Opcode.RETURN_OBJECT : ProxyInstructions.wide(result) ? Opcode.RETURN_WIDE : Opcode.RETURN, 0));
-        return new ImmutableMethod(owner, name, params.stream().map(t -> new ImmutableMethodParameter(t, Set.of(), null)).toList(), result,
-                AccessFlags.PUBLIC.getValue() | AccessFlags.STATIC.getValue() | AccessFlags.SYNTHETIC.getValue(), Set.of(), Set.of(), b.getMethodImplementation());
+        emitMemberOperation(b, target, field, resolved, 2, words, result);
+        b.addInstruction(result.equals("V")
+                ? new BuilderInstruction10x(Opcode.RETURN_VOID)
+                : new BuilderInstruction11x(reference(result) ? Opcode.RETURN_OBJECT
+                        : ProxyInstructions.wide(result) ? Opcode.RETURN_WIDE : Opcode.RETURN, 0));
+        return new ImmutableMethod(owner, name,
+                params.stream().map(t -> new ImmutableMethodParameter(t, Set.of(), null)).toList(),
+                result, SYNTHETIC_PUBLIC_STATIC, Set.of(), Set.of(), b.getMethodImplementation());
     }
+
     static Method member(String owner, String name, ReflectionModel.Entry entry, MemberResolver.Member resolved) {
-        Reference member = entry.target().member(); boolean isStatic = AccessFlags.STATIC.isSet(resolved.flags());
+        Reference member = entry.target().member();
+        boolean isStatic = AccessFlags.STATIC.isSet(resolved.flags());
         MethodReference target = member instanceof MethodReference m ? m : null;
         FieldReference field = member instanceof FieldReference f ? f : null;
         List<String> params = target == null ? List.of() : target.getParameterTypes().stream().map(Object::toString).toList();
@@ -124,31 +205,27 @@ final class ReflectionCode {
             b.addInstruction(Edits.constant(2, params.size()));
             b.addInstruction(new BuilderInstruction22t(Opcode.IF_NE, 0, 2, b.getLabel("fallback")));
             for (int i = 0; i < params.size(); i++) {
-                String type = params.get(i); b.addInstruction(Edits.constant(0, i));
+                String type = params.get(i);
+                b.addInstruction(Edits.constant(0, i));
                 b.addInstruction(new BuilderInstruction23x(Opcode.AGET_OBJECT, 2, 1, 0));
                 guard(b, 2, box(type), reference(type), "arg" + i);
-                if (reference(type)) b.addInstruction(ProxyInstructions.move(dest, 2, type));
-                else {
+                if (reference(type)) {
+                    b.addInstruction(ProxyInstructions.move(dest, 2, type));
+                } else {
                     invoke(b, Opcode.INVOKE_VIRTUAL_RANGE, 2, 1, ref(box(type), unbox(type), List.of(), type));
-                    b.addInstruction(new BuilderInstruction11x(ProxyInstructions.wide(type) ? Opcode.MOVE_RESULT_WIDE : Opcode.MOVE_RESULT, dest));
+                    b.addInstruction(new BuilderInstruction11x(moveResultOpcode(type), dest));
                 }
                 dest += ProxyInstructions.wide(type) ? 2 : 1;
             }
         }
-        b.addLabel("invoke"); String result = target != null ? target.getReturnType() : field.getType();
-        if (target != null) {
-            Opcode op = isStatic ? Opcode.INVOKE_STATIC_RANGE : AccessFlags.PRIVATE.isSet(resolved.flags()) ? Opcode.INVOKE_DIRECT_RANGE
-                    : AccessFlags.INTERFACE.isSet(resolved.ownerFlags()) ? Opcode.INVOKE_INTERFACE_RANGE : Opcode.INVOKE_VIRTUAL_RANGE;
-            invoke(b, op, 3, words, target);
-            if (!result.equals("V")) b.addInstruction(new BuilderInstruction11x(reference(result) ? Opcode.MOVE_RESULT_OBJECT : ProxyInstructions.wide(result) ? Opcode.MOVE_RESULT_WIDE : Opcode.MOVE_RESULT, 0));
-        } else {
-            String suffix = reference(result) ? "_OBJECT" : ProxyInstructions.wide(result) ? "_WIDE" : switch(result) { case "Z" -> "_BOOLEAN"; case "B" -> "_BYTE"; case "C" -> "_CHAR"; case "S" -> "_SHORT"; default -> ""; };
-            Opcode op = Opcode.valueOf((isStatic ? "SGET" : "IGET") + suffix);
-            b.addInstruction(isStatic ? new BuilderInstruction21c(op, 0, field) : new BuilderInstruction22c(op, 0, 3, field));
-        }
-        if (result.equals("V")) b.addInstruction(Edits.constant(0, 0));
-        else if (!reference(result)) {
-            invoke(b, Opcode.INVOKE_STATIC_RANGE, 0, ProxyInstructions.wide(result) ? 2 : 1, ref(box(result), "valueOf", List.of(result), box(result)));
+        b.addLabel("invoke");
+        String result = target != null ? target.getReturnType() : field.getType();
+        emitMemberOperation(b, target, field, resolved, 3, words, result);
+        if (result.equals("V")) {
+            b.addInstruction(Edits.constant(0, 0));
+        } else if (!reference(result)) {
+            invoke(b, Opcode.INVOKE_STATIC_RANGE, 0, ProxyInstructions.wide(result) ? 2 : 1,
+                    ref(box(result), "valueOf", List.of(result), box(result)));
             b.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 0));
         }
         b.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 0));
@@ -161,10 +238,26 @@ final class ReflectionCode {
         }
         return method(owner, name, entry, b);
     }
+
+    private static void emitMemberOperation(MethodImplementationBuilder b, MethodReference target, FieldReference field,
+                                            MemberResolver.Member resolved, int baseReg, int words, String result) {
+        boolean isStatic = AccessFlags.STATIC.isSet(resolved.flags());
+        if (target != null) {
+            invoke(b, memberInvokeOpcode(resolved), baseReg, words, target);
+            if (!result.equals("V")) b.addInstruction(new BuilderInstruction11x(moveResultOpcode(result), 0));
+        } else {
+            Opcode op = fieldGetOpcode(result, isStatic);
+            b.addInstruction(isStatic
+                    ? new BuilderInstruction21c(op, 0, field)
+                    : new BuilderInstruction22c(op, 0, baseReg, field));
+        }
+    }
+
     private static void guard(MethodImplementationBuilder b, int reg, String type, boolean nullable, String label) {
         if (nullable) branch(b, Opcode.IF_EQZ, reg, label);
         b.addInstruction(new BuilderInstruction22c(Opcode.INSTANCE_OF, 0, reg, new ImmutableTypeReference(type)));
         branch(b, Opcode.IF_EQZ, 0, "fallback");
-        b.addLabel(label); cast(b, reg, type);
+        b.addLabel(label);
+        cast(b, reg, type);
     }
 }

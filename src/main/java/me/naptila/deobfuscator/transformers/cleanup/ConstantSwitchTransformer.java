@@ -1,22 +1,37 @@
 package me.naptila.deobfuscator.transformers.cleanup;
 
-import me.naptila.deobfuscator.dex.*;
-
-import java.util.*;
+import java.util.ArrayList;
+import java.util.List;
 import me.naptila.deobfuscator.config.TransformerOptions;
 import me.naptila.deobfuscator.core.PassResult;
-import me.naptila.deobfuscator.dex.*;
+import me.naptila.deobfuscator.dex.CodeGraph;
+import me.naptila.deobfuscator.dex.ConstantAnalysis;
+import me.naptila.deobfuscator.dex.Constants;
+import me.naptila.deobfuscator.dex.DexPass;
+import me.naptila.deobfuscator.dex.Edits;
+import me.naptila.deobfuscator.dex.MethodContext;
 import me.naptila.deobfuscator.transform.TransformerProvider;
 import org.jf.dexlib2.iface.instruction.OneRegisterInstruction;
 
 /** Fold proven constant switches, retaining all computation before the switch. */
 public final class ConstantSwitchTransformer implements DexPass {
-    @Override public String id() { return "dex.constant-switch"; }
-    @Override public PassResult run(MethodContext context) {
+    @Override
+    public String id() {
+        return "dex.constant-switch";
+    }
+
+    @Override
+    public PassResult run(MethodContext context) {
         boolean hasSwitch = false;
-        for (var instruction : context.code().getInstructions()) if (CodeGraph.isSwitch(instruction.getOpcode())) { hasSwitch = true; break; }
+        for (var instruction : context.code().getInstructions()) {
+            if (CodeGraph.isSwitch(instruction.getOpcode())) {
+                hasSwitch = true;
+                break;
+            }
+        }
         if (!hasSwitch) return PassResult.unchanged();
-        CodeGraph graph = context.graph(); ConstantAnalysis analysis = new ConstantAnalysis(graph);
+        CodeGraph graph = context.graph();
+        ConstantAnalysis analysis = new ConstantAnalysis(graph);
         List<Edits.Edit> edits = new ArrayList<>();
         for (int i = 0; i < graph.size(); i++) {
             if (!CodeGraph.isSwitch(graph.at(i).getOpcode())) continue;
@@ -33,9 +48,9 @@ public final class ConstantSwitchTransformer implements DexPass {
     }
 
     public static final class Provider implements TransformerProvider {
-        public String id() { return "dex.constant-switch"; }
-        public String description() { return "Fold switches with proven constant selectors"; }
-        public DexPass create(TransformerOptions options) {
+        @Override public String id() { return "dex.constant-switch"; }
+        @Override public String description() { return "Fold switches with proven constant selectors"; }
+        @Override public DexPass create(TransformerOptions options) {
             options.requireOnly();
             return new ConstantSwitchTransformer();
         }

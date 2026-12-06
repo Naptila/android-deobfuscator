@@ -1,8 +1,8 @@
 package me.naptila.deobfuscator.transformers.np;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
-
 import me.naptila.deobfuscator.config.TransformerOptions;
 import me.naptila.deobfuscator.config.TransformerSpec;
 import me.naptila.deobfuscator.dex.CodeGraph;
@@ -14,44 +14,42 @@ import me.naptila.deobfuscator.transformers.np.analysis.NpAnalysis;
 import me.naptila.deobfuscator.transformers.np.analysis.NpModel;
 
 public abstract class NpTransformer implements DexPass {
-   /** Feature providers own their cleanup; the registry shares the common tail across features. */
-   public abstract static class Provider implements TransformerProvider {
-      public List<TransformerSpec> cleanup(TransformerOptions options) {
-         return List.of(new TransformerSpec("dex.constant-switch"), new TransformerSpec("dex.unreachable"),
-               new TransformerSpec("np.cleanup"));
-      }
-   }
-   protected NpModel model;
+    /** Feature providers own their cleanup; the registry deduplicates shared cleanup across features. */
+    public abstract static class Provider implements TransformerProvider {
+        @Override
+        public List<TransformerSpec> cleanup(TransformerOptions options) {
+            return List.of(
+                    new TransformerSpec("dex.constant-switch"),
+                    new TransformerSpec("dex.unreachable"),
+                    new TransformerSpec("np.cleanup"));
+        }
+    }
 
-   /** Supply facts for bounded helper analysis on scratch methods; does not register cleanup evidence. */
-   public final void prepareModel(NpModel model) { this.model = java.util.Objects.requireNonNull(model); }
+    protected NpModel model;
+    private final boolean closedWorld;
+    private final Set<String> assumed;
 
-   private final boolean closedWorld;
-   private final Set<String> assumed;
+    protected NpTransformer() {
+        this(false, Set.of());
+    }
 
-   protected NpTransformer() {
-      this(false);
-   }
+    protected NpTransformer(boolean closedWorld, Set<String> assumed) {
+        this.closedWorld = closedWorld;
+        this.assumed = Set.copyOf(assumed);
+    }
 
-   protected NpTransformer(boolean closedWorld) {
-      this(closedWorld, Set.of());
-   }
+    /** Supply facts for bounded helper analysis on scratch methods; does not register cleanup evidence. */
+    public final void prepareModel(NpModel model) {
+        this.model = Objects.requireNonNull(model);
+    }
 
-   protected NpTransformer(boolean closedWorld, Set<String> assumed) {
-      this.closedWorld = closedWorld;
-      this.assumed = Set.copyOf(assumed);
-   }
+    @Override
+    public final void prepare(DexContext context) {
+        this.model = NpAnalysis.withAssumedTables(context, NpAnalysis.model(context, closedWorld), assumed);
+    }
 
-   @Override
-   public final void prepare(DexContext context) {
-      this.model = NpAnalysis.withAssumedTables(context, NpAnalysis.model(context, this.closedWorld), this.assumed);
-   }
-
-   protected boolean applies(MethodContext context, CodeGraph graph) {
-      if (this.model == null) {
-         throw new IllegalStateException("NP transformers require DexEngine preparation");
-      } else {
-         return !this.model.helpers().owners().contains(context.original().getDefiningClass()) && this.model.relevant(graph);
-      }
-   }
+    protected boolean applies(MethodContext context, CodeGraph graph) {
+        if (model == null) throw new IllegalStateException("NP transformers require DexEngine preparation");
+        return !model.helpers().owners().contains(context.original().getDefiningClass()) && model.relevant(graph);
+    }
 }

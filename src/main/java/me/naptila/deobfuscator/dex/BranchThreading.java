@@ -1,24 +1,30 @@
 package me.naptila.deobfuscator.dex;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import org.jf.dexlib2.Opcode;
-import org.jf.dexlib2.builder.*;
-import org.jf.dexlib2.builder.instruction.*;
-import org.jf.dexlib2.iface.instruction.*;
+import org.jf.dexlib2.builder.BuilderInstruction;
+import org.jf.dexlib2.builder.Label;
+import org.jf.dexlib2.builder.SwitchLabelElement;
+import org.jf.dexlib2.builder.instruction.BuilderInstruction30t;
+import org.jf.dexlib2.builder.instruction.BuilderPackedSwitchPayload;
+import org.jf.dexlib2.builder.instruction.BuilderSparseSwitchPayload;
+import org.jf.dexlib2.iface.instruction.Instruction;
+import org.jf.dexlib2.iface.instruction.OffsetInstruction;
+import org.jf.dexlib2.iface.instruction.SwitchElement;
 
 /** Bypass goto-only blocks. Cycles are deliberately left alone. */
 public final class BranchThreading {
     private BranchThreading() {}
+
     public static int run(MethodContext context) {
         CodeGraph graph = context.graph();
         var code = context.code();
         List<Edits.Edit> edits = new ArrayList<>();
-        int[] incoming = new int[graph.size()];
-        if (graph.size() != 0) incoming[0]++;
-        for (int i = 0; i < graph.size(); i++) {
-            for (int next : graph.successors(i)) incoming[next]++;
-            for (CodeGraph.Handler handler : graph.protection(i)) incoming[handler.target()]++;
-        }
+        int[] incoming = graph.incomingCounts(true, true);
         for (int i = 0; i < graph.size(); i++) {
             Instruction instruction = graph.at(i);
             Opcode op = instruction.getOpcode();
@@ -35,26 +41,21 @@ public final class BranchThreading {
                         && graph.protection(i).equals(graph.protection(target))) {
                     Instruction condition = graph.at(target);
                     Label taken = code.newLabelForIndex(graph.successors(target).get(0));
-                    BuilderInstruction branch = condition instanceof TwoRegisterInstruction r
-                            ? new BuilderInstruction22t(condition.getOpcode(), r.getRegisterA(), r.getRegisterB(), taken)
-                            : new BuilderInstruction21t(condition.getOpcode(), ((OneRegisterInstruction) condition).getRegisterA(), taken);
-                    edits.add(new Edits.Edit(i, false, List.of(branch,
-                            new BuilderInstruction30t(Opcode.GOTO_32, code.newLabelForIndex(target + 1)))));
+                    BuilderInstruction branch = Edits.conditionalBranch(condition.getOpcode(), condition, taken);
+                    edits.add(new Edits.Edit(i, false, List.of(branch, Edits.jump(code, target + 1))));
                     continue;
                 }
                 // A shared return needs no register adaptation and no exception relocation.
-                if (CodeGraph.isGoto(op) && isReturn(graph.at(target).getOpcode())
+                if (CodeGraph.isGoto(op) && CodeGraph.isReturn(graph.at(target).getOpcode())
                         && graph.protection(i).isEmpty() && graph.protection(target).isEmpty()) {
-                    edits.add(new Edits.Edit(i, false, List.of(Edits.copy(graph.at(target), graph.registers()))));
+                    edits.add(new Edits.Edit(i, false, List.of(Edits.copy(graph.at(target)))));
                     continue;
                 }
                 if (old == target) continue;
                 Label label = code.newLabelForIndex(target);
-                BuilderInstruction replacement;
-                if (CodeGraph.isGoto(op)) replacement = new BuilderInstruction30t(Opcode.GOTO_32, label);
-                else if (instruction instanceof TwoRegisterInstruction r)
-                    replacement = new BuilderInstruction22t(op, r.getRegisterA(), r.getRegisterB(), label);
-                else replacement = new BuilderInstruction21t(op, ((OneRegisterInstruction) instruction).getRegisterA(), label);
+                BuilderInstruction replacement = CodeGraph.isGoto(op)
+                        ? new BuilderInstruction30t(Opcode.GOTO_32, label)
+                        : Edits.conditionalBranch(op, instruction, label);
                 edits.add(new Edits.Edit(i, false, List.of(replacement)));
             } else if (CodeGraph.isSwitch(op)) {
                 List<SwitchLabelElement> entries = new ArrayList<>();
@@ -78,12 +79,15 @@ public final class BranchThreading {
         // alive in decompilers. Deleting one does not change either successor state.
         graph = context.graph();
         BitSet redundant = new BitSet();
-        for (int i = 0; i < graph.size(); i++)
-            if (CodeGraph.isGoto(graph.at(i).getOpcode()) && graph.successors(i).get(0) == i + 1
-                    && target(graph, i) != i) redundant.set(i);
+        for (int i = 0; i < graph.size(); i++) {
+            if (CodeGraph.isGoto(graph.at(i).getOpcode()) && graph.successors(i).get(0) == i + 1 && target(graph, i) != i) {
+                redundant.set(i);
+            }
+        }
         ExceptionEdits.remove(context, redundant);
         return edits.size() + redundant.cardinality();
     }
+
     private static int target(CodeGraph graph, int start) {
         Set<Integer> seen = new HashSet<>();
         int current = start;
@@ -93,8 +97,5 @@ public final class BranchThreading {
             current = graph.successors(current).get(0);
         }
         return current;
-    }
-    private static boolean isReturn(Opcode op) {
-        return op == Opcode.RETURN || op == Opcode.RETURN_OBJECT || op == Opcode.RETURN_WIDE || op == Opcode.RETURN_VOID;
     }
 }

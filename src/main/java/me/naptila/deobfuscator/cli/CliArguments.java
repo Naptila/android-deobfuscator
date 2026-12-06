@@ -2,13 +2,15 @@ package me.naptila.deobfuscator.cli;
 
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.*;
-import me.naptila.deobfuscator.config.*;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import me.naptila.deobfuscator.config.RunConfiguration;
 import me.naptila.deobfuscator.config.TransformerSpec;
 import me.naptila.deobfuscator.config.YamlConfiguration;
 
-/** CLI overrides YAML; legacy flags translate to transformer configuration. */
 final class CliArguments {
     private final Map<String, String> values = new HashMap<>();
     private final List<String> xorMethods = new ArrayList<>();
@@ -35,16 +37,20 @@ final class CliArguments {
         }
         return result;
     }
+
     boolean help() { return help; }
     boolean list() { return list; }
 
     RunConfiguration configuration() throws IOException {
         RunConfiguration base = values.containsKey("--config")
-                ? YamlConfiguration.read(Path.of(values.get("--config"))) : RunConfiguration.defaults();
+                ? YamlConfiguration.read(Path.of(values.get("--config")))
+                : RunConfiguration.defaults();
         List<TransformerSpec> specs = base.transformers();
         if (values.containsKey("--transformers")) {
-            specs = Arrays.stream(values.get("--transformers").split(",", -1))
-                    .map(String::trim).map(TransformerSpec::new).toList();
+            String raw = values.get("--transformers");
+            specs = raw.isBlank()
+                    ? List.of()
+                    : Arrays.stream(raw.split(",", -1)).map(String::trim).map(TransformerSpec::new).toList();
         }
         if (!xorMethods.isEmpty()) {
             boolean found = false;
@@ -61,10 +67,18 @@ final class CliArguments {
             if (!found) throw new IllegalArgumentException("--xor-method requires strings.decrypt in the transformer list");
             specs = updated;
         }
-        int rounds = values.containsKey("--max-rounds") ? Integer.parseInt(values.get("--max-rounds")) : base.maxRounds();
+        int rounds = base.maxRounds();
+        if (values.containsKey("--max-rounds")) {
+            try {
+                rounds = Integer.parseInt(values.get("--max-rounds"));
+            } catch (NumberFormatException error) {
+                throw new IllegalArgumentException("--max-rounds must be an integer", error);
+            }
+        }
         return new RunConfiguration(path("--input", base.input()), path("--output", base.output()),
                 path("--report", base.report()), dryRun || base.dryRun(), rounds, specs);
     }
+
     private Path path(String key, Path fallback) {
         if (!values.containsKey(key)) return fallback;
         if (values.get(key).isBlank()) throw new IllegalArgumentException(key + " must not be blank");
