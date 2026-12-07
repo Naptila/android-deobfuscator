@@ -383,4 +383,55 @@ public class NpStringTableCleanupTest {
             assertEquals(mode, 0, new DexEngine(List.of(pass), 20).transform(DexFiles.read(file)).changedMethods());
         }
     }
+
+    @Test public void discoversShortTableInitializedBehindPlanarizedClinitSwitch() {
+        var b = new MethodImplementationBuilder(5);
+        Fixtures.string(b, 0, "init_table");
+        b.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 1, 0, 0, 0, 0, 0, NpSynthetic.HASH_REF));
+        b.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT, 0));
+        b.addLabel("dispatch");
+        b.addInstruction(new BuilderInstruction31t(Opcode.SPARSE_SWITCH, 0, b.getLabel("payload")));
+        Fixtures.go(b, "dispatch");
+        b.addLabel("alloc");
+        Fixtures.integer(b, 1, 2);
+        b.addInstruction(new BuilderInstruction22c(Opcode.NEW_ARRAY, 1, 1, new ImmutableTypeReference("[S")));
+        b.addInstruction(new BuilderInstruction31t(Opcode.FILL_ARRAY_DATA, 1, b.getLabel("data")));
+        b.addInstruction(new BuilderInstruction21c(Opcode.SPUT_OBJECT, 1, TABLE));
+        Fixtures.string(b, 0, "done");
+        b.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 1, 0, 0, 0, 0, 0, NpSynthetic.HASH_REF));
+        b.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT, 0));
+        Fixtures.go(b, "dispatch");
+        b.addLabel("finish");
+        b.addInstruction(new BuilderInstruction10x(Opcode.RETURN_VOID));
+        b.addLabel("data");
+        b.addInstruction(new BuilderArrayPayload(2, List.of('A' ^ 73, 'B' ^ 73)));
+        List<SwitchLabelElement> cases = new ArrayList<>(List.of(
+                new SwitchLabelElement("init_table".hashCode(), b.getLabel("alloc")),
+                new SwitchLabelElement("done".hashCode(), b.getLabel("finish"))));
+        cases.sort(Comparator.comparingInt(e -> e.key));
+        b.addLabel("payload");
+        b.addInstruction(new BuilderSparseSwitchPayload(cases));
+        Method clinit = new ImmutableMethod(OWNER, "<clinit>", List.of(), "V",
+                AccessFlags.STATIC.getValue() | AccessFlags.CONSTRUCTOR.getValue(), Set.of(), Set.of(), b.getMethodImplementation());
+        Field tableField = new ImmutableField(OWNER, TABLE.getName(), "[S",
+                AccessFlags.PRIVATE.getValue() | AccessFlags.STATIC.getValue() | AccessFlags.FINAL.getValue(), null, Set.of(), Set.of());
+        ClassDef subject = new ImmutableClassDef(OWNER, 1, "Ljava/lang/Object;", List.of(), null,
+                Set.of(), List.of(tableField), List.of(clinit, decode(false, false)));
+        List<ClassDef> classes = new ArrayList<>(helpers);
+        classes.add(subject);
+        DexFile input = new ImmutableDexFile(Opcodes.forApi(28), classes);
+
+        var result = transform(input);
+        assertEquals(0, result.failedMethods());
+        Method caller = new DexContext(result.dex()).findMethod(OWNER + "->decode()Ljava/lang/String;").orElseThrow();
+        boolean decoded = false;
+        for (var insn : caller.getImplementation().getInstructions()) {
+            if (insn instanceof org.jf.dexlib2.iface.instruction.ReferenceInstruction r
+                    && r.getReference() instanceof StringReference s && s.getString().equals("A")) {
+                decoded = true;
+            }
+        }
+        assertTrue("Expected string decoded from planarized <clinit> table", decoded);
+        assertFalse(new DexContext(result.dex()).findField(Signatures.of(TABLE)).isPresent());
+    }
 }

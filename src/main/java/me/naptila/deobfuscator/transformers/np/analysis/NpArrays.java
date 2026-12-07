@@ -9,7 +9,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import me.naptila.deobfuscator.dex.CodeGraph;
+import me.naptila.deobfuscator.dex.ConstantBranches;
 import me.naptila.deobfuscator.dex.ConstantEvaluator;
+import me.naptila.deobfuscator.dex.Constants;
 import me.naptila.deobfuscator.dex.DexContext;
 import me.naptila.deobfuscator.dex.Signatures;
 import org.jf.dexlib2.AccessFlags;
@@ -40,6 +42,12 @@ public final class NpArrays {
 
     public static Map<String, List<Short>> discover(DexContext dex, NpHelpers helpers,
                                                     Map<String, String> getters, Set<String> assumed) {
+        return discover(dex, new NpModel(helpers, Map.of(), Map.of()), getters, assumed);
+    }
+
+    public static Map<String, List<Short>> discover(DexContext dex, NpModel model,
+                                                    Map<String, String> getters, Set<String> assumed) {
+        NpHelpers helpers = model.helpers();
         Map<String, List<Short>> result = new HashMap<>();
         Map<String, List<Method>> users = tableUsers(dex, getters);
 
@@ -51,7 +59,7 @@ public final class NpArrays {
                 continue;
             }
             CodeGraph graph = new CodeGraph(method.getImplementation());
-            Initializer initializer = Initializer.find(graph);
+            Initializer initializer = Initializer.find(graph, model);
             if (initializer == null) continue;
             String sig = initializer.field();
             Field field = dex.fields().get(sig);
@@ -65,7 +73,7 @@ public final class NpArrays {
             }
             BitSet initialAlias = new BitSet();
             initialAlias.set(initializer.arrayRegister());
-            if (!safeUses(method, sig, helpers, getters, initializer.store() + 1, initialAlias, assumed.contains(sig))) {
+            if (!safeUses(method, sig, helpers, getters, initializer.store() + 1, initialAlias, assumed.contains(sig), initializer.store())) {
                 continue;
             }
             boolean safe = true;
@@ -76,7 +84,7 @@ public final class NpArrays {
                 }
                 if (!safe) break;
                 if (!sig.equals(getters.get(Signatures.of(user)))
-                        && !safeUses(user, sig, helpers, getters, 0, new BitSet(), assumed.contains(sig))) {
+                        && !safeUses(user, sig, helpers, getters, 0, new BitSet(), assumed.contains(sig), -1)) {
                     safe = false;
                     break;
                 }
@@ -111,7 +119,7 @@ public final class NpArrays {
     }
 
     private static boolean safeUses(Method method, String field, NpHelpers helpers, Map<String, String> getters,
-                                    int start, BitSet initial, boolean assumeImmutable) {
+                                    int start, BitSet initial, boolean assumeImmutable, int allowedStore) {
         boolean reads = !initial.isEmpty();
         for (Instruction insn : method.getImplementation().getInstructions()) {
             if (insn.getOpcode() == Opcode.SGET_OBJECT && fieldSignature(insn).equals(field) || getter(insn, field, getters)) {
@@ -133,7 +141,7 @@ public final class NpArrays {
             int index = work.removeFirst();
             Instruction insn = graph.at(index);
             Opcode op = insn.getOpcode();
-            if (field.equals(NpAnalysis.writtenField(insn))) return false;
+            if (index != allowedStore && field.equals(NpAnalysis.writtenField(insn))) return false;
 
             BitSet in = before[index];
             BitSet out = (BitSet) in.clone();
@@ -175,6 +183,9 @@ public final class NpArrays {
             if (op == Opcode.SGET_OBJECT && fieldSignature(insn).equals(field)) {
                 out.set(NpHelpers.reg(insn));
             }
+            if (index == allowedStore) {
+                out.set(NpHelpers.reg(insn));
+            }
             if (op == Opcode.MOVE_RESULT_OBJECT && index > 0 && getter(graph.at(index - 1), field, getters)) {
                 out.set(NpHelpers.reg(insn));
             }
@@ -214,6 +225,152 @@ public final class NpArrays {
 
     public record Initializer(String field, List<Short> contents, int arrayRegister, int store, BitSet prefix, boolean pure) {
         public static Initializer find(CodeGraph graph) {
+            return find(graph, null);
+        }
+
+        public static Initializer find(CodeGraph graph, NpModel model) {
+            Initializer direct = findDirectPrefix(graph);
+            if (direct != null || model == null) return direct;
+            return findThroughControlFlow(graph, model);
+        }
+
+        private static Initializer findThroughControlFlow(CodeGraph graph, NpModel model) {
+            Constants state = new Constants();
+            int pc = 0;
+            for (int step = 0; step < 256 && pc >= 0 && pc < graph.size(); step++) {
+                Instruction insn = graph.at(pc);
+                Opcode op = insn.getOpcode();
+                if (op == Opcode.NOP) {
+                    pc++;
+                    continue;
+                }
+                if (CodeGraph.isGoto(op)) {
+                    pc = graph.successors(pc).get(0);
+                    continue;
+                }
+                if (CodeGraph.isIf(op) || CodeGraph.isSwitch(op)) {
+                    List<Integer> next = ConstantBranches.successors(graph, pc, state);
+                    if (next.size() != 1) return null;
+                    pc = next.get(0);
+                    continue;
+                }
+                if (op == Opcode.NEW_ARRAY
+                        && insn instanceof TwoRegisterInstruction array
+                        && insn instanceof ReferenceInstruction ref
+                        && ref.getReference() instanceof TypeReference type
+                        && type.getType().equals("[S")) {
+                    Object lenObj = state.get(array.getRegisterB());
+                    if (!(lenObj instanceof Integer length) || length <= 0) return null;
+                    return matchArrayStore(graph, pc, array.getRegisterA(), length, state, model);
+                }
+                if (isPureEntryStep(insn, model)) {
+                    model.step(insn, state);
+                    pc++;
+                    continue;
+                }
+                return null;
+            }
+            return null;
+        }
+
+        private static boolean isPureEntryStep(Instruction insn, NpModel model) {
+            Opcode op = insn.getOpcode();
+            if (CodeGraph.isNarrowConst(op)
+                    || op == Opcode.CONST_STRING || op == Opcode.CONST_STRING_JUMBO
+                    || CodeGraph.isIntMove(op) || CodeGraph.isObjectMove(op)
+                    || op == Opcode.MOVE_RESULT || op == Opcode.MOVE_RESULT_OBJECT
+                    || op == Opcode.ADD_INT || op == Opcode.ADD_INT_2ADDR || op == Opcode.ADD_INT_LIT8 || op == Opcode.ADD_INT_LIT16
+                    || op == Opcode.SUB_INT || op == Opcode.SUB_INT_2ADDR || op == Opcode.RSUB_INT || op == Opcode.RSUB_INT_LIT8
+                    || op == Opcode.MUL_INT || op == Opcode.MUL_INT_2ADDR || op == Opcode.MUL_INT_LIT8 || op == Opcode.MUL_INT_LIT16
+                    || op == Opcode.AND_INT || op == Opcode.AND_INT_2ADDR || op == Opcode.AND_INT_LIT8 || op == Opcode.AND_INT_LIT16
+                    || op == Opcode.OR_INT || op == Opcode.OR_INT_2ADDR || op == Opcode.OR_INT_LIT8 || op == Opcode.OR_INT_LIT16
+                    || op == Opcode.XOR_INT || op == Opcode.XOR_INT_2ADDR || op == Opcode.XOR_INT_LIT8 || op == Opcode.XOR_INT_LIT16
+                    || op == Opcode.SHL_INT || op == Opcode.SHL_INT_2ADDR || op == Opcode.SHL_INT_LIT8
+                    || op == Opcode.SHR_INT || op == Opcode.SHR_INT_2ADDR || op == Opcode.SHR_INT_LIT8
+                    || op == Opcode.USHR_INT || op == Opcode.USHR_INT_2ADDR || op == Opcode.USHR_INT_LIT8
+                    || op == Opcode.NEG_INT || op == Opcode.NOT_INT) {
+                return true;
+            }
+            if (op == Opcode.SGET && insn instanceof ReferenceInstruction r && r.getReference() instanceof FieldReference f) {
+                return model.fields().containsKey(Signatures.of(f));
+            }
+            if (CodeGraph.isStaticInvoke(op) && insn instanceof ReferenceInstruction r && r.getReference() instanceof MethodReference m) {
+                String sig = Signatures.of(m);
+                return model.helpers().hashes().contains(sig) || model.helpers().guards().containsKey(sig);
+            }
+            return false;
+        }
+
+        private static Initializer matchArrayStore(CodeGraph graph, int allocPc, int arrayReg,
+                                                   int length, Constants state, NpModel model) {
+            int pc = nextExecutable(graph, allocPc + 1);
+            if (pc < 0) return null;
+            Instruction fill = graph.at(pc);
+            List<Short> contents;
+            if (fill.getOpcode() == Opcode.FILL_ARRAY_DATA && NpHelpers.reg(fill) == arrayReg) {
+                int payload = graph.payloadIndex(pc);
+                if (payload < 0 || !(graph.at(payload) instanceof ArrayPayload data)
+                        || data.getElementWidth() != 2
+                        || length != data.getArrayElements().size()) {
+                    return null;
+                }
+                contents = data.getArrayElements().stream().map(Number::shortValue).toList();
+                pc = nextExecutable(graph, pc + 1);
+            } else if (length == 1) {
+                // Allow bounded constant evaluation before singleton aput-short.
+                Constants local = state.copy();
+                local.put(arrayReg, null);
+                int putPc = -1;
+                for (int i = 0; i < 16 && pc >= 0 && pc < graph.size(); i++) {
+                    Instruction cur = graph.at(pc);
+                    if (cur.getOpcode() == Opcode.APUT_SHORT) {
+                        putPc = pc;
+                        break;
+                    }
+                    if (cur.getOpcode() == Opcode.NOP) { pc++; continue; }
+                    if (CodeGraph.isGoto(cur.getOpcode())) { pc = graph.successors(pc).get(0); continue; }
+                    if (!isPureEntryStep(cur, model)) return null;
+                    model.step(cur, local);
+                    if (cur.getOpcode().setsRegister() && NpHelpers.reg(cur) == arrayReg) return null;
+                    pc++;
+                }
+                if (putPc < 0) return null;
+                ThreeRegisterInstruction write = (ThreeRegisterInstruction) graph.at(putPc);
+                if (write.getRegisterB() != arrayReg
+                        || write.getRegisterA() == arrayReg
+                        || write.getRegisterC() == arrayReg
+                        || write.getRegisterA() == write.getRegisterC()) {
+                    return null;
+                }
+                Object idxObj = local.get(write.getRegisterC());
+                Object valObj = local.get(write.getRegisterA());
+                if (!(idxObj instanceof Integer idx) || idx != 0 || !(valObj instanceof Integer val)) {
+                    return null;
+                }
+                contents = List.of((short) val.intValue());
+                pc = nextExecutable(graph, putPc + 1);
+            } else {
+                return null;
+            }
+            if (pc < 0 || graph.at(pc).getOpcode() != Opcode.SPUT_OBJECT || NpHelpers.reg(graph.at(pc)) != arrayReg) {
+                return null;
+            }
+            String field = Signatures.of((FieldReference) ((ReferenceInstruction) graph.at(pc)).getReference());
+            // pure=false because <clinit> still has obfuscated control flow; StringTables.remove re-checks after unflattening.
+            return new Initializer(field, List.copyOf(contents), arrayReg, pc, new BitSet(), false);
+        }
+
+        private static int nextExecutable(CodeGraph graph, int pc) {
+            for (int steps = 0; steps < 16 && pc >= 0 && pc < graph.size(); steps++) {
+                Opcode op = graph.at(pc).getOpcode();
+                if (op == Opcode.NOP) { pc++; continue; }
+                if (CodeGraph.isGoto(op)) { pc = graph.successors(pc).get(0); continue; }
+                return pc;
+            }
+            return -1;
+        }
+
+        private static Initializer findDirectPrefix(CodeGraph graph) {
             List<Integer> code = new ArrayList<>();
             for (int i = 0; i < graph.size(); i++) {
                 if (!graph.isPayload(i) && graph.at(i).getOpcode() != Opcode.NOP) code.add(i);

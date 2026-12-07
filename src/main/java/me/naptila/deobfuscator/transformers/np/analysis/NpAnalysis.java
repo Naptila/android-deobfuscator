@@ -37,7 +37,9 @@ public final class NpAnalysis {
             verified = verifyFields(dex, helpers);
         }
         this.rejectedFields = verified.rejected();
-        this.model = withStringGetters(dex, new NpModel(helpers, verified.values(), NpArrays.discover(dex, helpers)));
+        NpModel bootstrap = new NpModel(helpers, verified.values(), Map.of());
+        this.model = withStringGetters(dex, new NpModel(helpers, verified.values(),
+                NpArrays.discover(dex, bootstrap, Map.of(), Set.of())));
     }
 
     public NpModel model() { return model; }
@@ -59,7 +61,7 @@ public final class NpAnalysis {
     private synchronized NpModel closedWorld(DexContext dex) {
         if (closedWorldModel == null) {
             Map<String, String> getters = NpArrayGetters.discover(dex, model);
-            Map<String, List<Short>> arrays = NpArrays.discover(dex, model.helpers, getters);
+            Map<String, List<Short>> arrays = NpArrays.discover(dex, model, getters, Set.of());
             closedWorldModel = withStringGetters(dex, new NpModel(model.helpers, model.fields, arrays, getters));
         }
         return closedWorldModel;
@@ -82,7 +84,7 @@ public final class NpAnalysis {
         Map<String, String> getters = new HashMap<>(base.arrayGetters);
         getters.putAll(NpArrayGetters.discover(dex, base, assumed));
         Map<String, List<Short>> arrays = new HashMap<>(base.arrays);
-        arrays.putAll(NpArrays.discover(dex, base.helpers, getters, assumed));
+        arrays.putAll(NpArrays.discover(dex, base, getters, assumed));
         return withStringGetters(dex, new NpModel(base.helpers, base.fields, arrays, getters, base.stringGetters));
     }
 
