@@ -400,4 +400,82 @@ public class InstructionResidualTest {
             }
         }
     }
+
+    // --- Opt-in floating-point instruction recovery ---
+
+    private static Method rewriteFp(Method method, boolean enabled) {
+        var pass = new InstructionTransformer.Provider().create(
+                new me.naptila.deobfuscator.config.TransformerOptions(Map.of("restoreFloatingPoint", enabled)));
+        var result = new DexEngine(List.of(pass), 10).transform(dex(method));
+        assertEquals(0, result.failedMethods());
+        assertTrue(result.methods().stream().allMatch(DexEngine.MethodReport::converged));
+        return new DexContext(result.dex()).findMethod(Signatures.of(method)).orElseThrow();
+    }
+
+    private static Method fpExpansion(boolean wide, boolean sum, String barrier) {
+        int w = wide ? 2 : 1;
+        var b = new MethodImplementationBuilder(6 * w);
+        b.addInstruction(wide ? new BuilderInstruction51l(Opcode.CONST_WIDE, 0, sum ? 0 : Double.doubleToLongBits(2))
+                : new BuilderInstruction31i(Opcode.CONST, 0, sum ? 0 : Float.floatToIntBits(2)));
+        b.addInstruction(new BuilderInstruction23x(wide ? Opcode.SUB_DOUBLE : Opcode.SUB_FLOAT, w, sum ? 0 : 4 * w, sum ? 4 * w : 0));
+        if (barrier.equals("observer")) {
+            b.addInstruction(new BuilderInstruction21c(wide ? Opcode.SPUT_WIDE : Opcode.SPUT, w,
+                    new ImmutableFieldReference("Lsample/Test;", "observed", wide ? "D" : "F")));
+        }
+        if (barrier.equals("branch")) b.addInstruction(new BuilderInstruction10t(Opcode.GOTO, b.getLabel("middle")));
+        if (barrier.equals("conversion")) {
+            b.addInstruction(new BuilderInstruction12x(wide ? Opcode.DOUBLE_TO_FLOAT : Opcode.FLOAT_TO_DOUBLE, 2 * w, w));
+            b.addInstruction(new BuilderInstruction12x(wide ? Opcode.FLOAT_TO_DOUBLE : Opcode.DOUBLE_TO_FLOAT, w, 2 * w));
+        }
+        b.addLabel("middle");
+        b.addInstruction(new BuilderInstruction23x(wide ? Opcode.SUB_DOUBLE : Opcode.SUB_FLOAT, w, w, 5 * w));
+        b.addInstruction(new BuilderInstruction23x(wide ? (sum ? Opcode.SUB_DOUBLE : Opcode.ADD_DOUBLE)
+                : (sum ? Opcode.SUB_FLOAT : Opcode.ADD_FLOAT), 2 * w, 0, w));
+        if (barrier.equals("live")) {
+            b.addInstruction(new BuilderInstruction23x(wide ? Opcode.ADD_DOUBLE : Opcode.ADD_FLOAT, 2 * w, 2 * w, w));
+        }
+        b.addInstruction(new BuilderInstruction11x(wide ? Opcode.RETURN_WIDE : Opcode.RETURN, 2 * w));
+        String type = wide ? "D" : "F";
+        return Fixtures.method("floating", List.of(param(type), param(type)), type, b.getMethodImplementation());
+    }
+
+    private static List<Opcode> opcodes(Method method) {
+        List<Opcode> result = new ArrayList<>();
+        for (var i : method.getImplementation().getInstructions()) result.add(i.getOpcode());
+        return result;
+    }
+
+    @Test public void floatingPointDefaultsRetainAndOptInRestoresWhileRespectingBarriers() throws Exception {
+        double[] values = {0, -0.0, 0.1, 0.2, 1, -1, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY};
+        for (boolean wide : List.of(false, true)) {
+            for (boolean sum : List.of(false, true)) {
+                Method original = fpExpansion(wide, sum, "");
+                assertEquals(opcodes(original), opcodes(rewriteFp(original, false)));
+                Method restored = rewriteFp(original, true);
+                assertTrue(opcodes(restored).size() < opcodes(original).size());
+                var interp = new NpNumericInterpreter(dex(restored));
+                for (double x : values) {
+                    for (double y : values) {
+                        if (wide) {
+                            assertEquals(Double.doubleToLongBits(sum ? x + y : x - y),
+                                    Double.doubleToLongBits((Double) interp.run(Signatures.of(restored), x, y)));
+                        } else {
+                            float a = (float) x, b = (float) y;
+                            assertEquals(Float.floatToIntBits(sum ? a + b : a - b),
+                                    Float.floatToIntBits((Float) interp.run(Signatures.of(restored), a, b)));
+                        }
+                    }
+                }
+            }
+            for (String barrier : List.of("observer", "branch", "conversion", "live")) {
+                Method original = fpExpansion(wide, false, barrier);
+                assertEquals(barrier, opcodes(original), opcodes(rewriteFp(original, true)));
+            }
+        }
+        assertThrows(IllegalArgumentException.class, () -> new InstructionTransformer.Provider().create(
+                new me.naptila.deobfuscator.config.TransformerOptions(Map.of("restoreFloatingPoint", "true"))));
+        Path file = directory.newFolder().toPath().resolve("fp.dex");
+        DexFiles.write(file, dex(rewriteFp(fpExpansion(true, true, ""), true)));
+        assertEquals(0, new DexEngine(List.of(new InstructionTransformer(true)), 10).transform(DexFiles.read(file)).changedMethods());
+    }
 }
