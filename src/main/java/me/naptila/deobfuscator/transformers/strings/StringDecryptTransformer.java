@@ -19,6 +19,7 @@ import me.naptila.deobfuscator.dex.ConstantAnalysis;
 import me.naptila.deobfuscator.dex.ConstantBranches;
 import me.naptila.deobfuscator.dex.ConstantEvaluator;
 import me.naptila.deobfuscator.dex.Constants;
+import me.naptila.deobfuscator.dex.DeadArrayAllocations;
 import me.naptila.deobfuscator.dex.DeadAssignments;
 import me.naptila.deobfuscator.dex.DexContext;
 import me.naptila.deobfuscator.dex.DexPass;
@@ -751,7 +752,7 @@ public final class StringDecryptTransformer implements DexPass {
         Edits.applyAndRemove(context, edits, remove);
         if (scratch > 0) context.appendScratchRegisters(scratch);
         int cleanup = remove.cardinality();
-        if (cleanup > 0) cleanup += DeadAssignments.remove(context);
+        if (cleanup > 0) cleanup += DeadArrayAllocations.remove(context) + DeadAssignments.remove(context);
         return new PassResult(edits.size() + cleanup, notes);
     }
 

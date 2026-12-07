@@ -12,6 +12,7 @@ import me.naptila.deobfuscator.dex.CodeGraph;
 import me.naptila.deobfuscator.dex.ConstantAnalysis;
 import me.naptila.deobfuscator.dex.ConstantEvaluator;
 import me.naptila.deobfuscator.dex.Constants;
+import me.naptila.deobfuscator.dex.DeadArrayAllocations;
 import me.naptila.deobfuscator.dex.DeadAssignments;
 import me.naptila.deobfuscator.dex.DexContext;
 import me.naptila.deobfuscator.dex.DexPass;
@@ -97,7 +98,7 @@ public final class PureStringDecryptTransformer implements DexPass {
         }
         if (!hasCandidate) return PassResult.unchanged();
 
-        ConstantAnalysis constants = new ConstantAnalysis(graph);
+        ConstantAnalysis constants = ConstantAnalysis.withExceptionLocals(graph);
         RegisterLiveness live = new RegisterLiveness(graph);
         Map<Integer, TrackedArray> arrays = new HashMap<>();
         List<Edits.Edit> edits = new ArrayList<>();
@@ -142,7 +143,10 @@ public final class PureStringDecryptTransformer implements DexPass {
         if (edits.isEmpty()) return PassResult.unchanged();
         Edits.applyAndRemove(context, edits, remove);
         int cleanup = remove.cardinality();
-        if (cleanup > 0) cleanup += DeadAssignments.remove(context);
+        if (cleanup > 0) {
+            cleanup += DeadArrayAllocations.remove(context);
+            cleanup += DeadAssignments.remove(context);
+        }
         List<String> notes = List.of("pure string decryptor calls restored: " + decrypted
                 + (remove.isEmpty() ? "" : " (removed " + remove.cardinality() + ")"));
         return new PassResult(edits.size() + cleanup, notes);

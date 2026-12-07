@@ -11,6 +11,7 @@ import me.naptila.deobfuscator.dex.ConstantAnalysis;
 import me.naptila.deobfuscator.dex.ConstantBranches;
 import me.naptila.deobfuscator.dex.ConstantEvaluator;
 import me.naptila.deobfuscator.dex.Constants;
+import me.naptila.deobfuscator.dex.DeadArrayAllocations;
 import me.naptila.deobfuscator.dex.DeadAssignments;
 import me.naptila.deobfuscator.dex.DexPass;
 import me.naptila.deobfuscator.dex.Edits;
@@ -35,7 +36,9 @@ public final class ControlFlowSimplifyTransformer implements DexPass {
         int folded = foldConstants(context);
         int threaded = BranchThreading.threadJumps(context);
         int unreachable = UnreachableInstructions.remove(context);
-        int dead = folded > 0 || unreachable > 0 ? DeadAssignments.remove(context) : 0;
+        int dead = folded > 0 || unreachable > 0
+                ? DeadArrayAllocations.remove(context) + DeadAssignments.remove(context)
+                : 0;
         return PassResult.changed(folded + threaded + unreachable + dead);
     }
 

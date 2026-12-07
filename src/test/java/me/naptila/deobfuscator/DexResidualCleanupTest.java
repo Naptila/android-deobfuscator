@@ -12,6 +12,7 @@ import me.naptila.deobfuscator.dex.BranchThreading;
 import me.naptila.deobfuscator.dex.CodeGraph;
 import me.naptila.deobfuscator.dex.ConditionalCopies;
 import me.naptila.deobfuscator.dex.ConstantEvaluator;
+import me.naptila.deobfuscator.dex.DeadArrayAllocations;
 import me.naptila.deobfuscator.dex.DexContext;
 import me.naptila.deobfuscator.dex.DexEngine;
 import me.naptila.deobfuscator.dex.HandlerEntries;
@@ -33,6 +34,7 @@ import org.jf.dexlib2.Opcode;
 import org.jf.dexlib2.Opcodes;
 import org.jf.dexlib2.builder.MethodImplementationBuilder;
 import org.jf.dexlib2.builder.MutableMethodImplementation;
+import org.jf.dexlib2.builder.instruction.BuilderArrayPayload;
 import org.jf.dexlib2.builder.instruction.BuilderInstruction10x;
 import org.jf.dexlib2.builder.instruction.BuilderInstruction11n;
 import org.jf.dexlib2.builder.instruction.BuilderInstruction11x;
@@ -610,5 +612,52 @@ public class DexResidualCleanupTest {
         int all = hg.index(handlers.get(1).getHandlerCodeAddress());
         assertEquals(Opcode.MOVE_EXCEPTION, hg.at(all).getOpcode());
         assertEquals(Opcode.THROW, hg.at(all + 1).getOpcode());
+    }
+
+    @Test
+    public void deadArrayAllocationsPrunesWriteOnlyPrimitiveArraysAndPreservesUnsafeOrEscapingOnes() {
+        // Dead primitive arrays with fill-array-data and in-bounds aput-byte are eliminated with payloads
+        var b = new MethodImplementationBuilder(5);
+        Fixtures.integer(b, 0, 3);
+        b.addInstruction(new BuilderInstruction22c(Opcode.NEW_ARRAY, 1, 0, new ImmutableTypeReference("[B")));
+        b.addInstruction(new BuilderInstruction31t(Opcode.FILL_ARRAY_DATA, 1, b.getLabel("data")));
+        Fixtures.integer(b, 2, 1);
+        b.addInstruction(new BuilderInstruction22c(Opcode.NEW_ARRAY, 3, 2, new ImmutableTypeReference("[B")));
+        Fixtures.integer(b, 4, 0);
+        b.addInstruction(new BuilderInstruction23x(Opcode.APUT_BYTE, 0, 3, 4));
+        Fixtures.string(b, 1, "done");
+        b.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 1));
+        b.addLabel("data");
+        b.addInstruction(new BuilderArrayPayload(1, List.of((byte) 1, (byte) 2, (byte) 3)));
+        Method dead = Fixtures.method("deadArrays", List.of(), "Ljava/lang/String;", b.getMethodImplementation());
+        var dctx = new MethodContext(dead);
+        assertTrue(DeadArrayAllocations.remove(dctx) > 0);
+        List<Opcode> ops = new ArrayList<>();
+        dctx.finish().getImplementation().getInstructions().forEach(i -> ops.add(i.getOpcode()));
+        assertEquals(List.of(Opcode.CONST_STRING, Opcode.RETURN_OBJECT), ops);
+        assertEquals(0, DeadArrayAllocations.remove(new MethodContext(dctx.finish())));
+
+        // Counterexample 1: negative or unknown array length may throw NegativeArraySizeException -> kept
+        var neg = new MethodImplementationBuilder(2);
+        Fixtures.integer(neg, 0, -1);
+        neg.addInstruction(new BuilderInstruction22c(Opcode.NEW_ARRAY, 1, 0, new ImmutableTypeReference("[B")));
+        neg.addInstruction(new BuilderInstruction10x(Opcode.RETURN_VOID));
+        assertEquals(0, DeadArrayAllocations.remove(new MethodContext(Fixtures.method("negLen", List.of(), "V", neg.getMethodImplementation()))));
+
+        // Counterexample 2: out-of-bounds aput-byte may throw ArrayIndexOutOfBoundsException -> kept
+        var oob = new MethodImplementationBuilder(3);
+        Fixtures.integer(oob, 0, 1);
+        oob.addInstruction(new BuilderInstruction22c(Opcode.NEW_ARRAY, 1, 0, new ImmutableTypeReference("[B")));
+        Fixtures.integer(oob, 2, 5);
+        oob.addInstruction(new BuilderInstruction23x(Opcode.APUT_BYTE, 0, 1, 2));
+        oob.addInstruction(new BuilderInstruction10x(Opcode.RETURN_VOID));
+        assertEquals(0, DeadArrayAllocations.remove(new MethodContext(Fixtures.method("oobPut", List.of(), "V", oob.getMethodImplementation()))));
+
+        // Counterexample 3: escaping array (returned) -> kept
+        var esc = new MethodImplementationBuilder(2);
+        Fixtures.integer(esc, 0, 2);
+        esc.addInstruction(new BuilderInstruction22c(Opcode.NEW_ARRAY, 1, 0, new ImmutableTypeReference("[B")));
+        esc.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 1));
+        assertEquals(0, DeadArrayAllocations.remove(new MethodContext(Fixtures.method("escape", List.of(), "[B", esc.getMethodImplementation()))));
     }
 }
