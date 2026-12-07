@@ -451,10 +451,6 @@ public final class PureDexInterpreter {
                          SHL_INT, SHL_INT_2ADDR, SHL_INT_LIT8,
                          SHR_INT, SHR_INT_2ADDR, SHR_INT_LIT8,
                          USHR_INT, USHR_INT_2ADDR, USHR_INT_LIT8 -> {
-                        if (op == Opcode.XOR_INT || op == Opcode.XOR_INT_2ADDR
-                                || op == Opcode.XOR_INT_LIT16 || op == Opcode.XOR_INT_LIT8) {
-                            session.decodingPrimitive = true;
-                        }
                         regs[((OneRegisterInstruction) insn).getRegisterA()] = evalIntOp(op, insn, regs);
                         pc++;
                     }
@@ -469,9 +465,6 @@ public final class PureDexInterpreter {
                          SHL_LONG, SHL_LONG_2ADDR,
                          SHR_LONG, SHR_LONG_2ADDR,
                          USHR_LONG, USHR_LONG_2ADDR -> {
-                        if (op == Opcode.XOR_LONG || op == Opcode.XOR_LONG_2ADDR) {
-                            session.decodingPrimitive = true;
-                        }
                         int r = ((OneRegisterInstruction) insn).getRegisterA();
                         regs[r] = evalLongOp(op, insn, regs);
                         regs[r + 1] = null;
@@ -712,6 +705,10 @@ public final class PureDexInterpreter {
                 case "Ljava/lang/String;->getBytes(Ljava/lang/String;)[B" -> ((String) args[0]).getBytes((String) args[1]);
                 case "Ljava/lang/String;->toCharArray()[C" -> ((String) args[0]).toCharArray();
                 case "Ljava/lang/String;->equals(Ljava/lang/Object;)Z" -> ((String) args[0]).equals(args[1]) ? 1 : 0;
+                case "Ljava/lang/Object;->hashCode()I" -> {
+                    if (args[0] instanceof String s) yield s.hashCode();
+                    throw new Abort();
+                }
                 case "Ljava/lang/String;->hashCode()I" -> ((String) args[0]).hashCode();
                 case "Ljava/lang/String;->indexOf(I)I" -> ((String) args[0]).indexOf(asInt(args[1]));
                 case "Ljava/lang/String;->indexOf(Ljava/lang/String;)I" -> ((String) args[0]).indexOf((String) args[1]);

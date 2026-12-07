@@ -739,18 +739,31 @@ public class StringFogXorTest {
         ib.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 0));
         Method impureMethod = proxyMethod("Lsample/EvalDec;", "impure", List.of("[B", "[B"), "Ljava/lang/String;", ib.getMethodImplementation());
 
-        // format(String) — ordinary StringBuilder helper without decoding primitives, must NOT be folded
-        var pb = new MethodImplementationBuilder(3);
+        // format(String) — ordinary StringBuilder helper without decoding primitives (even with XOR), must NOT be folded
+        var pb = new MethodImplementationBuilder(4);
+        Fixtures.integer(pb, 1, 7);
+        pb.addInstruction(new BuilderInstruction22b(Opcode.XOR_INT_LIT8, 1, 1, 3));
         pb.addInstruction(new BuilderInstruction21c(Opcode.NEW_INSTANCE, 0, new ImmutableTypeReference("Ljava/lang/StringBuilder;")));
         pb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_DIRECT, 1, 0, 0, 0, 0, 0,
                 new ImmutableMethodReference("Ljava/lang/StringBuilder;", "<init>", List.of(), "V")));
-        pb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_VIRTUAL, 2, 0, 2, 0, 0, 0,
+        pb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_VIRTUAL, 2, 0, 3, 0, 0, 0,
                 new ImmutableMethodReference("Ljava/lang/StringBuilder;", "append", List.of("Ljava/lang/String;"), "Ljava/lang/StringBuilder;")));
         pb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_VIRTUAL, 1, 0, 0, 0, 0, 0,
                 new ImmutableMethodReference("Ljava/lang/StringBuilder;", "toString", List.of(), "Ljava/lang/String;")));
         pb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 0));
         pb.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 0));
         Method plainMethod = proxyMethod("Lsample/EvalDec;", "format", List.of("Ljava/lang/String;"), "Ljava/lang/String;", pb.getMethodImplementation());
+
+        // <clinit> calling Object.hashCode() on a String literal must stay pure
+        var clb = new MethodImplementationBuilder(2);
+        Fixtures.string(clb, 0, "seed");
+        clb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_VIRTUAL, 1, 0, 0, 0, 0, 0,
+                new ImmutableMethodReference("Ljava/lang/Object;", "hashCode", List.of(), "I")));
+        clb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT, 1));
+        clb.addInstruction(new BuilderInstruction21c(Opcode.SPUT, 1, sideField));
+        clb.addInstruction(new BuilderInstruction10x(Opcode.RETURN_VOID));
+        Method clinitMethod = new ImmutableMethod("Lsample/EvalDec;", "<clinit>", List.of(), "V",
+                AccessFlags.STATIC.getValue() | AccessFlags.CONSTRUCTOR.getValue(), Set.of(), Set.of(), clb.getMethodImplementation());
 
         // Caller 1: fresh dead byte[] -> decrypted AND call removed
         byte[] plain = "Hi!".getBytes(StandardCharsets.UTF_8);
@@ -780,7 +793,7 @@ public class StringFogXorTest {
         ClassDef decCls = new ImmutableClassDef("Lsample/EvalDec;", AccessFlags.PUBLIC.getValue(), "Ljava/lang/Object;",
                 List.of(), null, Set.of(),
                 List.of(new ImmutableField("Lsample/EvalDec;", "COUNTER", "I", AccessFlags.STATIC.getValue(), null, Set.of(), Set.of())),
-                List.of(xorMethod, hexMethod, impureMethod, plainMethod));
+                List.of(clinitMethod, xorMethod, hexMethod, impureMethod, plainMethod));
         ClassDef callerCls = proxyClass("Lsample/Caller;", List.of(freshCaller, liveCaller, impureCaller, hexCaller, plainCaller));
         DexFile dex = new ImmutableDexFile(Opcodes.forApi(28), List.of(decCls, callerCls));
 
