@@ -19,11 +19,7 @@ import static org.junit.Assert.*;
 
 public class FloatingInstructionTest {
     @Rule public TemporaryFolder directory = new TemporaryFolder();
-    private static ClassDef helper;
-    @BeforeClass public static void helper() throws Exception {
-        var context = new DexContext(DexFiles.read(Path.of(FloatingInstructionTest.class.getResource("/np-v2/opt.dex").toURI())));
-        helper = context.classes().get(NpAnalysis.of(context).model().helpers().owners().iterator().next());
-    }
+    private static final ClassDef helper = NpSynthetic.helperClass();
     private static DexFile dex(Method method) {
         var classes = new ArrayList<ClassDef>(Fixtures.dex(method).getClasses()); classes.add(helper);
         return new ImmutableDexFile(Opcodes.forApi(28), classes);

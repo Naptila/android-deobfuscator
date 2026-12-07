@@ -564,15 +564,10 @@ public class StringFogXorTest {
     private static ClassDef proxyClass(String owner, List<Method> methods) {
         return new ImmutableClassDef(owner, AccessFlags.PUBLIC.getValue(), "Ljava/lang/Object;", List.of(), null, Set.of(), List.of(), methods);
     }
-    private static DexFile proxyFixture(String mode) throws Exception {
-        var source = DexFiles.read(Path.of(StringFogXorTest.class.getResource("/np-batch3/hide-methods.dex").toURI()));
-        var dex = new DexContext(source);
-        Method guard = dex.methods().values().stream().filter(m -> {
-            if (m.getImplementation() == null || !m.getParameterTypes().isEmpty() || !m.getReturnType().equals("I")) return false;
-            var g = new CodeGraph(m.getImplementation());
-            return g.size() == 4 && g.at(0).getOpcode() == Opcode.CONST && g.at(1).getOpcode() == Opcode.SGET
-                    && g.at(2).getOpcode() == Opcode.XOR_INT_2ADDR;
-        }).findFirst().orElseThrow();
+    private static DexFile proxyFixture(String mode) {
+        ClassDef helper = NpSynthetic.helperClass();
+        Method guard = NpSynthetic.guardMethod(
+                NpSynthetic.HELPER_OWNER, NpSynthetic.GUARD_FIELD_NAME, NpSynthetic.DEFAULT_GUARD_KEY);
         var args = List.of("Ljava/lang/Object;", "Ljava/lang/Object;");
         var outer = new ImmutableMethodReference("Lsample/Outer;", "decode", args, "Ljava/lang/String;");
         var inner = new ImmutableMethodReference("Lsample/Inner;", "decode", args, "Ljava/lang/String;");
@@ -605,7 +600,8 @@ public class StringFogXorTest {
         b = new MethodImplementationBuilder(0);
         b.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 0, 0, 0, 0, 0, 0, init));
         b.addInstruction(new BuilderInstruction10x(Opcode.RETURN_VOID));
-        List<ClassDef> classes = new ArrayList<>(source.getClasses());
+        List<ClassDef> classes = new ArrayList<>();
+        classes.add(helper);
         classes.add(proxyClass("Lsample/Outer;", List.of(outerMethod, guardAlias, proxyMethod("Lsample/Outer;", "<clinit>", List.of(), "V", b.getMethodImplementation()))));
         classes.add(proxyClass("Lsample/Inner;", List.of(innerMethod, proxyMethod("Lsample/Inner;", "<clinit>", List.of(), "V", b.getMethodImplementation()))));
         int first = mode.equals("range") ? 16 : 0;
@@ -637,7 +633,7 @@ public class StringFogXorTest {
             callers.add(Fixtures.method("mutate", List.of(), "V", b.getMethodImplementation()));
         }
         classes.add(proxyClass("Lsample/Test;", callers));
-        return new ImmutableDexFile(source.getOpcodes(), classes);
+        return new ImmutableDexFile(Opcodes.forApi(28), classes);
     }
     private static Method handlerFixture(boolean overwriteKey) {
         var b = new MethodImplementationBuilder(3);

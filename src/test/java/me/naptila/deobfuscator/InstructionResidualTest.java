@@ -19,13 +19,7 @@ import static org.junit.Assert.*;
 
 public class InstructionResidualTest {
     @Rule public TemporaryFolder directory = new TemporaryFolder();
-    private static ClassDef helper;
-    @BeforeClass public static void helper() throws Exception {
-        var input = DexFiles.read(Path.of(InstructionResidualTest.class.getResource("/np-v2/opt.dex").toURI()));
-        var context = new DexContext(input);
-        var owners = NpAnalysis.of(context).model().helpers().owners();
-        helper = context.classes().get(owners.iterator().next());
-    }
+    private static final ClassDef helper = NpSynthetic.helperClass();
     private static ImmutableMethodParameter param(String type) { return new ImmutableMethodParameter(type, Set.of(), null); }
     private static DexFile dex(Method method) {
         var classes = new ArrayList<ClassDef>(Fixtures.dex(method).getClasses()); classes.add(helper);
