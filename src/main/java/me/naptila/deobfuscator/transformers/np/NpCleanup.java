@@ -79,6 +79,10 @@ public final class NpCleanup extends NpTransformer implements DexFinalizer {
 
     @Override
     public PassResult run(MethodContext context) {
+        if (AccessFlags.SYNTHETIC.isSet(context.original().getAccessFlags())
+                && context.original().getName().startsWith("np$resolved$")) {
+            return PassResult.unchanged();
+        }
         CodeGraph original = context.originalGraph();
         if (!applies(context, original) && !model.stringGetters().containsKey(Signatures.of(context.original()))
                 && FlowerPatterns.find(original, model).isEmpty() && ComparisonDispatchers.find(original).isEmpty()) {

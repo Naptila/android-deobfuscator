@@ -456,6 +456,15 @@ public class NpReflectionTest {
         var second = new DexEngine(List.of(new ReflectionTransformer(List.of(), true)), 4).transform(out.dex());
         assertEquals(0, second.changedMethods());
         assertEquals(0, second.dexEdits());
+
+        // Linked synthetic np$resolved$ adapters must also stay untouched by np.cleanup on a second run.
+        List<ClassDef> withNpHelper = new ArrayList<>(out.dex().getClasses());
+        withNpHelper.add(me.naptila.deobfuscator.NpSynthetic.helperClass());
+        var secondWithCleanup = new DexEngine(
+                List.of(new ReflectionTransformer(List.of(), true), new me.naptila.deobfuscator.transformers.np.NpCleanup()), 4)
+                .transform(new ImmutableDexFile(input.getOpcodes(), withNpHelper));
+        assertEquals(0, secondWithCleanup.changedMethods());
+        assertEquals(0, secondWithCleanup.dexEdits());
     }
 
     // --- DirectReflectionCalls (methods & fields) ---
