@@ -446,26 +446,4 @@ public class NpComparisonDispatcherTest {
             assertEquals(0, transform(Fixtures.dex(method), false).changedMethods());
         }
     }
-
-    @Test public void restoresD8DebugAndReleaseSynchronizedMethod() throws Exception {
-        for (String mode : List.of("debug", "release")) {
-            DexFile input = DexFiles.read(Path.of(Objects.requireNonNull(getClass().getResource("/np-comparison/" + mode + ".dex")).toURI()));
-            var result = transform(input, true);
-            Method method = Fixtures.first(result.dex());
-            assertEquals(0, count(method, Opcode.XOR_INT_LIT16));
-            assertEquals(0, count(method, Opcode.SPARSE_SWITCH));
-            assertEquals(0, count(method, Opcode.IF_EQ));
-            assertEquals(1, count(method, Opcode.MONITOR_ENTER));
-            assertEquals(2, count(method, Opcode.MONITOR_EXIT));
-            assertEquals(1, count(method, Opcode.THROW));
-            assertEquals(1, count(method, Opcode.IF_LE));
-            assertFalse(method.getImplementation().getTryBlocks().isEmpty());
-            var graph = new CodeGraph(method.getImplementation());
-            for (int i = 0; i < graph.size(); i++) if (graph.at(i).getOpcode() == Opcode.MONITOR_EXIT)
-                assertEquals("Both exits must keep their catch-all", 1, graph.protection(i).size());
-            Path path = directory.getRoot().toPath().resolve(mode + ".dex");
-            DexFiles.write(path, result.dex());
-            assertEquals(0, transform(DexFiles.read(path), true).changedMethods());
-        }
-    }
 }

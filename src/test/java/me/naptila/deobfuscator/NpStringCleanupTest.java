@@ -20,16 +20,19 @@ import org.junit.*;
 import static org.junit.Assert.*;
 
 public class NpStringCleanupTest {
-    private static final String OWNER = "Ldev/deobfuscator/fixture/cases/StringCases;";
+    private static final String OWNER = "Lprobe/StringCases;";
     private DexFile input;
     private MethodReference decoder;
-    @Before public void load() throws Exception {
-        input = DexFiles.read(Path.of(getClass().getResource("/np-v2/string.dex").toURI()));
-        Method method = new DexContext(input).findMethod(OWNER + "->encryptedLiteral()Ljava/lang/String;").orElseThrow();
-        for (Instruction i : method.getImplementation().getInstructions())
-            if (i instanceof ReferenceInstruction r && r.getReference() instanceof MethodReference m
-                    && m.getParameterTypes().equals(List.of("[S", "I", "I", "I"))) { decoder = m; break; }
-        assertNotNull(decoder);
+    @Before public void load() {
+        ClassDef helper = NpSynthetic.helperClass();
+        decoder = NpSynthetic.DECODER_REF;
+        Field tableField = NpSynthetic.shortTableField(
+                OWNER, "short", AccessFlags.PRIVATE.getValue() | AccessFlags.STATIC.getValue() | AccessFlags.FINAL.getValue());
+        Method clinit = NpSynthetic.shortTableClinit(OWNER, "short", NpSynthetic.encodeShortTable("AB", 73));
+        ClassDef subject = new ImmutableClassDef(
+                OWNER, AccessFlags.PUBLIC.getValue(), "Ljava/lang/Object;",
+                List.of(), null, Set.of(), List.of(tableField), List.of(clinit));
+        input = new ImmutableDexFile(Opcodes.forApi(28), List.of(helper, subject));
     }
     private Method probe(String mode) {
         return probe(mode, mode.equals("protected"));

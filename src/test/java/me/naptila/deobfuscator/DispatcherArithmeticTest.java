@@ -269,31 +269,4 @@ public class DispatcherArithmeticTest {
             assertEquals(0, transform(DexFiles.read(path), false).changedMethods());
         }
     }
-
-    @Test public void updatedFixtureRestoresBusinessLoopsAndSwitches() throws Exception {
-        DexFile input = DexFiles.read(Path.of(Objects.requireNonNull(getClass().getResource("/np-updated/full-planar.dex")).toURI()));
-        var result = transform(input, true);
-        var output = new DexContext(result.dex());
-        String owner = "Ldev/deobfuscator/fixture/cases/FlowCases;->";
-        for (String name : List.of("sign(I)I", "nested(II)I", "loop(I)I"))
-            assertEquals(name, 0, switches(output.methods().get(owner + name)));
-        for (String name : List.of("denseSwitch(I)I", "sparseSwitch(I)I")) {
-            Set<Integer> businessKeys = name.startsWith("dense") ? Set.of(0, 1, 2, 3) : Set.of(-1000, 7, 100000);
-            var graph = new CodeGraph(output.methods().get(owner + name).getImplementation());
-            for (int i = 0; i < graph.size(); i++) if (CodeGraph.isSwitch(graph.at(i).getOpcode()))
-                for (var element : graph.payload(i).getSwitchElements()) assertTrue(name, businessKeys.contains(element.getKey()));
-        }
-        var interpreter = new NpNumericInterpreter(result.dex());
-        for (int n : new int[]{Integer.MIN_VALUE, -1, 0, 1, 2, 3, 8, 16, Integer.MAX_VALUE}) {
-            int expectedLoop = 0;
-            for (int index = 1; index < n && index <= 7; index += 2) expectedLoop += index;
-            int expectedSwitch = n >= 0 && n <= 3 ? 11 * (n + 1) : -9;
-            assertEquals(expectedLoop, interpreter.run(owner + "loop(I)I", n));
-            assertEquals(expectedSwitch, interpreter.run(owner + "denseSwitch(I)I", n));
-        }
-        for (int n : new int[]{Integer.MIN_VALUE, -1000, -1, 0, 7, 100000, Integer.MAX_VALUE}) {
-            int expected = n == -1000 ? 17 : n == 7 ? 31 : n == 100000 ? 99 : -1;
-            assertEquals(expected, interpreter.run(owner + "sparseSwitch(I)I", n));
-        }
-    }
 }

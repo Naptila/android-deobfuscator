@@ -28,17 +28,9 @@ public class NpStringTableCleanupTest {
     private static final ImmutableFieldReference TABLE = new ImmutableFieldReference(OWNER, "arbitrary_name", "[S");
     private List<ClassDef> helpers;
     private MethodReference decoder;
-    @Before public void loadHelpers() throws Exception {
-        DexFile input = DexFiles.read(Path.of(getClass().getResource("/np-v2/string.dex").toURI()));
-        helpers = new ArrayList<>();
-        for (ClassDef cls : input.getClasses()) {
-            boolean helper = false;
-            for (Method method : cls.getMethods())
-                if (method.getParameterTypes().equals(List.of("[S", "I", "I", "I"))
-                        && !cls.getType().contains("StringEdges")) { decoder = method; helper = true; }
-            if (helper) helpers.add(cls);
-        }
-        assertNotNull(decoder);
+    @Before public void loadHelpers() {
+        helpers = List.of(NpSynthetic.helperClass());
+        decoder = NpSynthetic.DECODER_REF;
     }
     private Method method(String name, String ret, MethodImplementationBuilder b) {
         return new ImmutableMethod(OWNER, name, List.of(), ret,
@@ -263,7 +255,7 @@ public class NpStringTableCleanupTest {
         for (ClassDef cls : input.getClasses()) {
             var methods = new ArrayList<Method>();
             for (Method method : cls.getMethods()) {
-                if (method.getName().equals("decode")) {
+                if (cls.getType().equals(OWNER) && method.getName().equals("decode")) {
                     var context = new MethodContext(method);
                     context.code().addInstruction(2, new BuilderInstruction21c(Opcode.CHECK_CAST, 4, new ImmutableTypeReference("[S")));
                     int end = context.code().getInstructions().size() - 1;
@@ -305,14 +297,9 @@ public class NpStringTableCleanupTest {
         assertTrue(result.methods().stream().flatMap(m -> m.steps().stream()).flatMap(s -> s.result().notes().stream())
                 .anyMatch(note -> note.startsWith("protected NP string calls removed: ")));
     }
-    private DexFile proxyFixture(String mode) throws Exception {
-        DexFile guardDex = DexFiles.read(Path.of(getClass().getResource("/np-batch3/hide-methods.dex").toURI()));
-        Method guard = new DexContext(guardDex).methods().values().stream().filter(m -> {
-            if (m.getImplementation() == null || !m.getParameterTypes().isEmpty() || !m.getReturnType().equals("I")) return false;
-            var g = new CodeGraph(m.getImplementation());
-            return g.size() == 4 && g.at(0).getOpcode() == Opcode.CONST && g.at(1).getOpcode() == Opcode.SGET
-                    && g.at(2).getOpcode() == Opcode.XOR_INT_2ADDR;
-        }).findFirst().orElseThrow();
+    private DexFile proxyFixture(String mode) {
+        Method guard = NpSynthetic.guardMethod(
+                NpSynthetic.HELPER_OWNER, NpSynthetic.GUARD_FIELD_NAME, NpSynthetic.DEFAULT_GUARD_KEY);
         String proxyOwner = "Lprobe/Strings;";
         List<String> types = List.of("Ljava/lang/Object;", "I", "I", "I");
         var proxy = new ImmutableMethodReference(proxyOwner, "decode", types, "Ljava/lang/String;");
@@ -371,12 +358,12 @@ public class NpStringTableCleanupTest {
             b.addInstruction(new BuilderInstruction21c(Opcode.SPUT, 0, ((org.jf.dexlib2.iface.instruction.ReferenceInstruction) graph.at(1)).getReference()));
             b.addInstruction(new BuilderInstruction10x(Opcode.RETURN_VOID)); callers.add(method("mutate", "V", b));
         }
-        List<ClassDef> classes = new ArrayList<>(guardDex.getClasses()); classes.addAll(helpers);
+        List<ClassDef> classes = new ArrayList<>(helpers);
         classes.add(new ImmutableClassDef(proxyOwner, 1, "Ljava/lang/Object;", List.of(), null, Set.of(), List.of(), proxies));
         classes.add(new ImmutableClassDef(OWNER, 1, "Ljava/lang/Object;", List.of(), null, Set.of(),
                 List.of(new ImmutableField(OWNER, TABLE.getName(), "[S", AccessFlags.PRIVATE.getValue() | AccessFlags.STATIC.getValue()
                         | AccessFlags.FINAL.getValue(), null, Set.of(), Set.of())), callers));
-        return new ImmutableDexFile(guardDex.getOpcodes(), classes);
+        return new ImmutableDexFile(Opcodes.forApi(28), classes);
     }
     @Test public void restoresParameterizedTableProxyValuesWithoutRemovingCalls() throws Exception {
         for (String mode : List.of("plain", "chain", "protected", "unknown", "wrong-cast", "cycle", "mutated")) {
