@@ -19,8 +19,10 @@ import me.naptila.deobfuscator.dex.ExceptionEdits;
 import me.naptila.deobfuscator.dex.MethodContext;
 import me.naptila.deobfuscator.dex.RegisterLiveness;
 import me.naptila.deobfuscator.dex.Signatures;
+import me.naptila.deobfuscator.transformers.cleanup.ConstantSwitchTransformer;
 import me.naptila.deobfuscator.transformers.cleanup.UnreachableCodeTransformer;
 import me.naptila.deobfuscator.transformers.np.NpCleanup;
+import me.naptila.deobfuscator.transformers.np.controlflow.DispatcherTransformer;
 import me.naptila.deobfuscator.transformers.np.controlflow.FlowerTransformer;
 import me.naptila.deobfuscator.transformers.np.controlflow.OpaquePredicateTransformer;
 import me.naptila.deobfuscator.transformers.np.instructions.InstructionTransformer;
@@ -44,6 +46,32 @@ final class NpHelperNormalization {
     private static final Set<String> HELPER_PROTOS = Set.of(DECODER_PROTO, HASH_PROTO, GUARD_PROTO);
 
     private NpHelperNormalization() {}
+
+    /** Runs semantics-preserving control-flow recovery on a scratch copy without committing edits or evidence. */
+    static Method normalizeControlFlow(DexContext dex, NpModel model, Method method) {
+        if (method.getImplementation() == null) return null;
+        int size = 0;
+        for (Instruction ignored : method.getImplementation().getInstructions()) {
+            if (++size > 4096) return null;
+        }
+        try {
+            NumberTransformer numbers = new NumberTransformer();
+            numbers.prepareModel(model);
+            OpaquePredicateTransformer predicates = new OpaquePredicateTransformer();
+            predicates.prepareModel(model);
+            DispatcherTransformer dispatcher = new DispatcherTransformer();
+            dispatcher.prepareModel(model);
+            FlowerTransformer flower = new FlowerTransformer();
+            flower.prepareModel(model);
+            Pipeline<MethodContext> cfPipeline = new Pipeline<>(
+                    List.of(numbers, predicates, dispatcher, flower, new ConstantSwitchTransformer(), new UnreachableCodeTransformer()), 8);
+            MethodContext scratch = new MethodContext(dex, method);
+            var result = cfPipeline.run(scratch);
+            return result.edits() > 0 ? scratch.finish() : null;
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
 
     static boolean expand(DexContext dex, NpModel model) {
         List<Method> candidates = new ArrayList<>();

@@ -434,4 +434,58 @@ public class NpStringTableCleanupTest {
         assertTrue("Expected string decoded from planarized <clinit> table", decoded);
         assertFalse(new DexContext(result.dex()).findField(Signatures.of(TABLE)).isPresent());
     }
+
+    @Test public void discoversShortTableWhenUserMethodHasSpuriousFlowSwitchEdges() {
+        // Static CFG has a sparse-switch that looks like v0 (holding short[]) could reach an unrelated escape case,
+        // but the switch selector is a constant hash that only ever reaches the decoder case.
+        var b = new MethodImplementationBuilder(6);
+        b.addInstruction(new BuilderInstruction21c(Opcode.SGET_OBJECT, 0, TABLE));
+        Fixtures.string(b, 4, "decode_case");
+        b.addLabel("dispatch");
+        b.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 1, 4, 0, 0, 0, 0, NpSynthetic.HASH_REF));
+        b.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT, 5));
+        b.addInstruction(new BuilderInstruction31t(Opcode.SPARSE_SWITCH, 5, b.getLabel("payload")));
+        Fixtures.go(b, "dispatch");
+        b.addLabel("decodeCase");
+        Fixtures.integer(b, 1, 0);
+        Fixtures.integer(b, 2, 1);
+        Fixtures.integer(b, 3, 73);
+        b.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 4, 0, 1, 2, 3, 0, decoder));
+        b.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 0));
+        b.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 0));
+        b.addLabel("fakeEscape");
+        // Unreachable case that would look like an escape of v0 in un-normalized CFG.
+        b.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 1, 0, 0, 0, 0, 0,
+                new ImmutableMethodReference("Lprobe/Effects;", "escape", List.of("Ljava/lang/Object;"), "V")));
+        Fixtures.string(b, 0, "unreachable");
+        b.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 0));
+        List<SwitchLabelElement> cases = new ArrayList<>(List.of(
+                new SwitchLabelElement("decode_case".hashCode(), b.getLabel("decodeCase")),
+                new SwitchLabelElement("fake_escape".hashCode(), b.getLabel("fakeEscape"))));
+        cases.sort(Comparator.comparingInt(e -> e.key));
+        b.addLabel("payload");
+        b.addInstruction(new BuilderSparseSwitchPayload(cases));
+        Method floweredCaller = method("floweredDecode", "Ljava/lang/String;", b);
+
+        Field tableField = new ImmutableField(OWNER, TABLE.getName(), "[S",
+                AccessFlags.PRIVATE.getValue() | AccessFlags.STATIC.getValue() | AccessFlags.FINAL.getValue(), null, Set.of(), Set.of());
+        ClassDef subject = new ImmutableClassDef(OWNER, 1, "Ljava/lang/Object;", List.of(), null,
+                Set.of(), List.of(tableField), List.of(initializer(false, false), floweredCaller));
+        List<ClassDef> classes = new ArrayList<>(helpers);
+        classes.add(subject);
+        DexFile input = new ImmutableDexFile(Opcodes.forApi(28), classes);
+
+        var result = transform(input);
+        assertEquals(0, result.failedMethods());
+        Method output = new DexContext(result.dex()).findMethod(OWNER + "->floweredDecode()Ljava/lang/String;").orElseThrow();
+        boolean decoded = false;
+        for (var insn : output.getImplementation().getInstructions()) {
+            if (insn instanceof org.jf.dexlib2.iface.instruction.ReferenceInstruction r
+                    && r.getReference() instanceof StringReference s && s.getString().equals("A")) {
+                decoded = true;
+            }
+        }
+        assertTrue("Expected string decoded after scratch CF normalization of user method", decoded);
+        assertFalse(new DexContext(result.dex()).findField(Signatures.of(TABLE)).isPresent());
+    }
 }

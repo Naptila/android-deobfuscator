@@ -85,8 +85,16 @@ public final class NpArrays {
                 if (!safe) break;
                 if (!sig.equals(getters.get(Signatures.of(user)))
                         && !safeUses(user, sig, helpers, getters, 0, new BitSet(), assumed.contains(sig), -1)) {
-                    safe = false;
-                    break;
+                    // Flower/dispatcher switches can create spurious static edges carrying the table
+                    // register into unrelated cases; re-check after semantics-preserving scratch CF recovery.
+                    Method normalized = model.relevant(new CodeGraph(user.getImplementation()))
+                            ? NpHelperNormalization.normalizeControlFlow(dex, model, user)
+                            : null;
+                    if (normalized == null
+                            || !safeUses(normalized, sig, helpers, getters, 0, new BitSet(), assumed.contains(sig), -1)) {
+                        safe = false;
+                        break;
+                    }
                 }
             }
             if (safe) result.put(sig, initializer.contents());
