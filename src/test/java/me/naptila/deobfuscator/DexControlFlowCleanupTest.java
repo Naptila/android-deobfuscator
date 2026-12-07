@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import me.naptila.deobfuscator.app.Deobfuscator;
 import me.naptila.deobfuscator.config.RunConfiguration;
+import me.naptila.deobfuscator.config.TransformerSpec;
 import me.naptila.deobfuscator.dex.BlockLayout;
 import me.naptila.deobfuscator.dex.BranchThreading;
 import me.naptila.deobfuscator.dex.CodeGraph;
@@ -666,5 +667,51 @@ public class DexControlFlowCleanupTest {
         assertEquals(0, again.changedMethods());
         assertEquals(handlersOfCall(exceptionMethod(exceptionOutput, "orderedCatch"), "raise"),
                 handlersOfCall(exceptionMethod(reread, "orderedCatch"), "raise"));
+    }
+
+    @Test
+    public void cfgSimplifyFoldsArithmeticBranchesThreadsGotosAndPreservesDivByZero() {
+        var b = new MethodImplementationBuilder(4);
+        Fixtures.go(b, "bounce");
+        b.addLabel("start");
+        Fixtures.integer(b, 0, 6);
+        Fixtures.integer(b, 1, 16);
+        b.addInstruction(new BuilderInstruction23x(Opcode.ADD_INT, 0, 0, 1));
+        b.addInstruction(new BuilderInstruction23x(Opcode.REM_INT, 0, 0, 1));
+        b.addInstruction(new BuilderInstruction21t(Opcode.IF_GTZ, 0, b.getLabel("real")));
+        Fixtures.go(b, "dead");
+        b.addLabel("real");
+        Fixtures.integer(b, 2, 1);
+        b.addInstruction(new BuilderInstruction21t(Opcode.IF_EQZ, 2, b.getLabel("dead")));
+        b.addInstruction(new BuilderInstruction11x(Opcode.RETURN, 3));
+        b.addLabel("dead");
+        Fixtures.integer(b, 3, -999);
+        b.addInstruction(new BuilderInstruction11x(Opcode.RETURN, 3));
+        b.addLabel("bounce");
+        Fixtures.go(b, "start");
+        Method arith = Fixtures.method("arithBranch", List.of(new ImmutableMethodParameter("I", null, null)), "I", b.getMethodImplementation());
+
+        // Counterexample: div/rem by zero or unknown divisor must stay even when result is dead
+        var z = new MethodImplementationBuilder(3);
+        Fixtures.integer(z, 0, 10);
+        Fixtures.integer(z, 1, 0);
+        z.addInstruction(new BuilderInstruction23x(Opcode.REM_INT, 0, 0, 1));
+        z.addInstruction(new BuilderInstruction23x(Opcode.DIV_INT, 1, 0, 2));
+        z.addInstruction(new BuilderInstruction11x(Opcode.RETURN, 2));
+        Method keepThrowing = Fixtures.method("keepThrowing", List.of(new ImmutableMethodParameter("I", null, null)), "I", z.getMethodImplementation());
+
+        DexFile input = Fixtures.dex(arith, keepThrowing);
+        var specs = List.of(new TransformerSpec("dex.cfg-simplify"));
+        var result = new Deobfuscator(TransformerRegistry.discover()).transform(input, specs, 10);
+        assertEquals(0, result.failedMethods());
+        Method outArith = new DexContext(result.dex()).findMethod(Signatures.of(arith)).orElseThrow();
+        List<Opcode> opcodes = new ArrayList<>();
+        outArith.getImplementation().getInstructions().forEach(i -> opcodes.add(i.getOpcode()));
+        assertEquals(List.of(Opcode.RETURN), opcodes);
+        Method outKeep = new DexContext(result.dex()).findMethod(Signatures.of(keepThrowing)).orElseThrow();
+        assertEquals(1, countOp(outKeep, Opcode.REM_INT));
+        assertEquals(1, countOp(outKeep, Opcode.DIV_INT));
+        var second = new Deobfuscator(TransformerRegistry.discover()).transform(result.dex(), specs, 10);
+        assertEquals(0, second.changedMethods());
     }
 }

@@ -3,6 +3,9 @@ package me.naptila.deobfuscator.dex;
 import java.util.*;
 import org.jf.dexlib2.Opcode;
 import org.jf.dexlib2.iface.instruction.Instruction;
+import org.jf.dexlib2.iface.instruction.NarrowLiteralInstruction;
+import org.jf.dexlib2.iface.instruction.ThreeRegisterInstruction;
+import org.jf.dexlib2.iface.instruction.TwoRegisterInstruction;
 
 /** Reusable liveness cleanup; protected throwing instructions and all unknown calls stay. */
 public final class DeadAssignments {
@@ -20,11 +23,18 @@ public final class DeadAssignments {
         int count = 0;
         while (true) {
             CodeGraph graph = context.graph(); RegisterLiveness live = new RegisterLiveness(graph);
+            ConstantAnalysis constants = null;
             BitSet remove = new BitSet();
             for (int i = 0; i < graph.size(); i++) {
                 Instruction instruction = graph.at(i);
-                if (instruction.getOpcode().canThrow() && (nonThrowing || !graph.protection(i).isEmpty())) continue;
-                if (isPure(instruction) && live.deadAfter(i, instruction)) remove.set(i);
+                Opcode op = instruction.getOpcode();
+                boolean safeDivRem = false;
+                if (!nonThrowing && isIntDivRem(op)) {
+                    if (constants == null) constants = new ConstantAnalysis(graph);
+                    safeDivRem = isProvenNonThrowingDivRem(instruction, constants.before(i));
+                }
+                if (!safeDivRem && op.canThrow() && (nonThrowing || !graph.protection(i).isEmpty())) continue;
+                if ((isPure(instruction) || safeDivRem) && live.deadAfter(i, instruction)) remove.set(i);
             }
             if (remove.isEmpty()) return count;
             ExceptionEdits.remove(context, remove); count += remove.cardinality();
@@ -32,6 +42,24 @@ public final class DeadAssignments {
     }
     public static boolean isPure(Instruction i) {
         return PURE.contains(i.getOpcode());
+    }
+    public static boolean isProvenNonThrowingDivRem(Instruction instruction, Constants state) {
+        if (state == null) return false;
+        Object divisor = switch (instruction.getOpcode()) {
+            case DIV_INT, REM_INT -> state.get(((ThreeRegisterInstruction) instruction).getRegisterC());
+            case DIV_INT_2ADDR, REM_INT_2ADDR -> state.get(((TwoRegisterInstruction) instruction).getRegisterB());
+            case DIV_INT_LIT16, REM_INT_LIT16, DIV_INT_LIT8, REM_INT_LIT8 ->
+                    ((NarrowLiteralInstruction) instruction).getNarrowLiteral();
+            default -> null;
+        };
+        return divisor instanceof Integer d && d != 0;
+    }
+    private static boolean isIntDivRem(Opcode opcode) {
+        return switch (opcode) {
+            case DIV_INT, DIV_INT_2ADDR, DIV_INT_LIT16, DIV_INT_LIT8,
+                 REM_INT, REM_INT_2ADDR, REM_INT_LIT16, REM_INT_LIT8 -> true;
+            default -> false;
+        };
     }
     private static boolean pureOpcode(Opcode opcode) {
         return switch (opcode) {

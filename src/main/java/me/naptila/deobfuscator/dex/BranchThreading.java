@@ -21,10 +21,19 @@ public final class BranchThreading {
     private BranchThreading() {}
 
     public static int run(MethodContext context) {
+        return run(context, true);
+    }
+
+    /** Thread goto/if/switch targets through goto/nop chains and delete goto-to-next without duplicating tails. */
+    public static int threadJumps(MethodContext context) {
+        return run(context, false);
+    }
+
+    private static int run(MethodContext context, boolean duplicateTails) {
         CodeGraph graph = context.graph();
         var code = context.code();
         List<Edits.Edit> edits = new ArrayList<>();
-        int[] incoming = graph.incomingCounts(true, true);
+        int[] incoming = duplicateTails ? graph.incomingCounts(true, true) : null;
         for (int i = 0; i < graph.size(); i++) {
             Instruction instruction = graph.at(i);
             Opcode op = instruction.getOpcode();
@@ -36,7 +45,7 @@ public final class BranchThreading {
                 // goto, retaining both destinations and all register values.
                 // The old test then becomes unreachable; shared tests and
                 // exception entries are deliberately left in place.
-                if (CodeGraph.isGoto(op) && old == target && target > i + 1
+                if (duplicateTails && CodeGraph.isGoto(op) && old == target && target > i + 1
                         && CodeGraph.isIf(graph.at(target).getOpcode()) && incoming[target] == 1
                         && graph.protection(i).equals(graph.protection(target))) {
                     Instruction condition = graph.at(target);
@@ -46,7 +55,7 @@ public final class BranchThreading {
                     continue;
                 }
                 // A shared return needs no register adaptation and no exception relocation.
-                if (CodeGraph.isGoto(op) && CodeGraph.isReturn(graph.at(target).getOpcode())
+                if (duplicateTails && CodeGraph.isGoto(op) && CodeGraph.isReturn(graph.at(target).getOpcode())
                         && graph.protection(i).isEmpty() && graph.protection(target).isEmpty()) {
                     edits.add(new Edits.Edit(i, false, List.of(Edits.copy(graph.at(target)))));
                     continue;
