@@ -6,6 +6,7 @@
 .DS_Store
 tmp/
 samples/
+.bench/
 docs/*
 !docs/configuration.md
 !docs/configuration.zh-CN.md
