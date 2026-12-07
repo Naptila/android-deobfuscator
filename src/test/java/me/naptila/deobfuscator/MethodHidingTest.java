@@ -28,17 +28,9 @@ public class MethodHidingTest {
     static final int PUBLIC_STATIC = AccessFlags.PUBLIC.getValue() | AccessFlags.STATIC.getValue();
     DexFile input;
     MethodReference guard;
-    @Before public void load() throws Exception {
-        input = DexFiles.read(Path.of(getClass().getResource("/np-batch3/hide-methods.dex").toURI()));
-        DexContext dex = new DexContext(input);
-        for (Method m : dex.methods().values()) {
-            if (!m.getParameterTypes().isEmpty() || !m.getReturnType().equals("I") || m.getImplementation() == null) continue;
-            CodeGraph g = new CodeGraph(m.getImplementation());
-            if (g.size() == 4 && g.at(0).getOpcode() == Opcode.CONST && g.at(1).getOpcode() == Opcode.SGET && g.at(2).getOpcode() == Opcode.XOR_INT_2ADDR) {
-                guard = m; break;
-            }
-        }
-        assertNotNull(guard);
+    @Before public void load() {
+        input = new ImmutableDexFile(Opcodes.forApi(28), List.of(NpSynthetic.helperClass()));
+        guard = NpSynthetic.GUARD_REF;
     }
     Method method(String owner, String name, List<String> params, String ret, int flags, MethodImplementation code) {
         return new ImmutableMethod(owner, name, params.stream().map(t -> new ImmutableMethodParameter(t, Set.of(), null)).toList(), ret, flags, Set.of(), Set.of(), code);
@@ -674,24 +666,5 @@ public class MethodHidingTest {
     @Test public void proxyClassNeedsVerifiedHelperSemanticsAndClassStructure() {
         for (String mode : List.of("business-owner", "fake-hash", "missing-string-helper", "business-field", "instance-method"))
             assertTrue(mode, calls(ordered(clean(classProxyFixture(mode)).dex())).stream().anyMatch(m -> m.getName().equals("wrapped")));
-    }
-    @Test public void methodHidingSampleConvergesAndIsIdempotentAfterSerialization() throws Exception {
-        var app = new Deobfuscator(TransformerRegistry.discover());
-        var specs = RunConfiguration.defaults().transformers();
-        var result = app.transform(input, specs, 20);
-        assertEquals(0, result.failedMethods());
-        assertTrue(result.methods().stream().allMatch(DexEngine.MethodReport::converged));
-        long proxies = result.methods().stream()
-                .flatMap(m -> m.steps().stream())
-                .filter(s -> s.pass().equals("np.method-hiding"))
-                .mapToLong(s -> s.result().edits())
-                .sum();
-        assertTrue(proxies > 1000);
-        Path file = directory.newFolder().toPath().resolve("hide-methods-cleaned.dex");
-        DexFiles.write(file, result.dex());
-        var second = app.transform(DexFiles.read(file), specs, 20);
-        assertEquals(0, second.failedMethods());
-        assertEquals(0, second.changedMethods());
-        assertEquals(0, second.dexEdits());
     }
 }

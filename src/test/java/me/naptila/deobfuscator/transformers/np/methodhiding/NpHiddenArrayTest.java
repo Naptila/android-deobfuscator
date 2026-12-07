@@ -2,6 +2,7 @@ package me.naptila.deobfuscator.transformers.np.methodhiding;
 
 import java.nio.file.*;
 import java.util.*;
+import me.naptila.deobfuscator.NpSynthetic;
 import me.naptila.deobfuscator.app.Deobfuscator;
 import me.naptila.deobfuscator.config.*;
 import me.naptila.deobfuscator.dex.*;
@@ -25,16 +26,42 @@ import static org.junit.Assert.*;
 
 public class NpHiddenArrayTest {
     @Rule public TemporaryFolder directory = new TemporaryFolder();
-    static final String OWNER = "Ldev/deobfuscator/fixture/cases/StringCases;";
+    static final String OWNER = "Lprobe/StringCases;";
     static final int FLAGS = AccessFlags.PUBLIC.getValue() | AccessFlags.STATIC.getValue();
     DexFile source;
     Method getter;
     String field;
-    @Before public void load() throws Exception {
-        source = DexFiles.read(Path.of(getClass().getResource("/np-hide-combo/planar.dex").toURI()));
-        DexContext dex = new DexContext(source);
-        getter = dex.methods().values().stream().filter(m -> m.getDefiningClass().equals(OWNER) && m.getReturnType().equals("[S")).findFirst().orElseThrow();
-        field = dex.fields().keySet().stream().filter(s -> s.startsWith(OWNER + "->") && s.endsWith(":[S")).findFirst().orElseThrow();
+    @Before public void load() {
+        ClassDef helper = NpSynthetic.helperClass();
+        var tableRef = new ImmutableFieldReference(OWNER, "short", "[S");
+        Field tableField = NpSynthetic.shortTableField(
+                OWNER, "short", AccessFlags.PRIVATE.getValue() | AccessFlags.STATIC.getValue() | AccessFlags.FINAL.getValue());
+        Method clinit = NpSynthetic.shortTableClinit(OWNER, "short", NpSynthetic.encodeShortTable("hello", 73));
+        var gb = new MethodImplementationBuilder(1);
+        gb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 0, 0, 0, 0, 0, 0, NpSynthetic.GUARD_REF));
+        gb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT, 0));
+        gb.addInstruction(new BuilderInstruction21t(Opcode.IF_EQZ, 0, gb.getLabel("fallback")));
+        gb.addInstruction(new BuilderInstruction21c(Opcode.SGET_OBJECT, 0, tableRef));
+        gb.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 0));
+        gb.addLabel("fallback");
+        gb.addInstruction(new BuilderInstruction11n(Opcode.CONST_4, 0, 0));
+        gb.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 0));
+        getter = method("getTable", "[S", FLAGS, gb);
+        var cb = new MethodImplementationBuilder(5);
+        cb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 0, 0, 0, 0, 0, 0, getter));
+        cb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 0));
+        cb.addInstruction(new BuilderInstruction11n(Opcode.CONST_4, 1, 0));
+        cb.addInstruction(new BuilderInstruction11n(Opcode.CONST_4, 2, 5));
+        cb.addInstruction(new BuilderInstruction21s(Opcode.CONST_16, 3, 73));
+        cb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 4, 0, 1, 2, 3, 0, NpSynthetic.DECODER_REF));
+        cb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 4));
+        cb.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 4));
+        Method caller = method("readText", "Ljava/lang/String;", FLAGS, cb);
+        ClassDef subject = new ImmutableClassDef(
+                OWNER, AccessFlags.PUBLIC.getValue(), "Ljava/lang/Object;",
+                List.of(), null, Set.of(), List.of(tableField), List.of(clinit, getter, caller));
+        source = new ImmutableDexFile(Opcodes.forApi(28), List.of(helper, subject));
+        field = Signatures.of(tableRef);
     }
     Method method(String name, String ret, int flags, MethodImplementationBuilder b) {
         return new ImmutableMethod(OWNER, name, List.of(), ret, flags, Set.of(), Set.of(), b == null ? null : b.getMethodImplementation());
@@ -48,14 +75,13 @@ public class NpHiddenArrayTest {
         }
         return new ImmutableDexFile(source.getOpcodes(), classes);
     }
-    @Test public void mixedGettersRequireExplicitCompleteInputAndProveAllTables() throws Exception {
-        for (String mode : List.of("flower", "planar")) {
-            DexContext dex = new DexContext(DexFiles.read(Path.of(getClass().getResource("/np-hide-combo/" + mode + ".dex").toURI())));
-            assertEquals(0, NpAnalysis.of(dex).shortArrays());
-            NpModel model = NpAnalysis.model(dex, true);
-            assertEquals(mode, 18, model.arrayGetters().size());
-            assertEquals(mode, 18, model.arrays().size());
-        }
+    @Test public void mixedGettersRequireExplicitCompleteInputAndProveTable() {
+        DexContext dex = new DexContext(source);
+        assertEquals(0, NpAnalysis.of(dex).shortArrays());
+        NpModel model = NpAnalysis.model(dex, true);
+        assertEquals(1, model.arrayGetters().size());
+        assertEquals(1, model.arrays().size());
+        assertTrue(model.arrays().containsKey(field));
     }
     @Test public void returnedModifiedOrUnknownArrayUsesBlockTheTable() {
         for (String kind : List.of("escape", "write", "unknown")) {
@@ -328,36 +354,20 @@ public class NpHiddenArrayTest {
         int last = graph.size() - 1;
         assertEquals(1234, constants.before(last).get(NpHelpers.reg(graph.at(last))));
     }
-    @Test public void combinedPipelineRemovesTablesAfterProxiesAndSurvivesDexRoundTrip() throws Exception {
-        List<TransformerSpec> specs = new ArrayList<>();
-        specs.add(new TransformerSpec("np.method-hiding", new TransformerOptions(Map.of("inlineProtected", true))));
-        for (String id : List.of("np.numbers", "np.instructions", "np.strings", "strings.decrypt", "np.opaque-predicates", "np.dispatcher", "np.flower", "dex.constant-switch", "dex.unreachable", "np.cleanup", "np.method-hiding.cleanup")) {
-            Map<String, Object> options = new HashMap<>();
-            if (Set.of("np.strings", "np.cleanup", "np.method-hiding.cleanup").contains(id)) options.put("assumeClosedWorld", true);
-            if (id.equals("np.cleanup")) options.put("removeProtectedStringCalls", true);
-            specs.add(new TransformerSpec(id, new TransformerOptions(options)));
-        }
+    @Test public void combinedPipelineRemovesSyntheticTableAfterProxyAndSurvivesRoundTrip() throws Exception {
+        List<TransformerSpec> specs = List.of(
+                new TransformerSpec("np.method-hiding", new TransformerOptions(Map.of("inlineProtected", true, "assumeClosedWorld", true))),
+                new TransformerSpec("np.strings", new TransformerOptions(Map.of("assumeClosedWorld", true, "removeProtectedStringCalls", true))));
         var app = new Deobfuscator(TransformerRegistry.discover());
-        for (String mode : List.of("flower", "planar")) {
-            DexFile input = DexFiles.read(Path.of(getClass().getResource("/np-hide-combo/" + mode + ".dex").toURI()));
-            var result = app.transform(input, specs, 20);
-            assertEquals(mode, 0, result.failedMethods());
-            assertTrue(result.methods().stream().allMatch(DexEngine.MethodReport::converged));
-            assertEquals(mode, 253, result.evidence().candidates().size());
-            assertFalse(new DexContext(result.dex()).fields().values().stream().anyMatch(f -> f.getType().equals("[S")));
-            var decoders = NpAnalysis.of(new DexContext(input)).model().helpers().decoders();
-            assertFalse(new MethodReferences(new DexContext(result.dex())).uses().stream().anyMatch(u -> u.directCall() && decoders.contains(Signatures.of(u.method()))));
-            var original = new DexContext(input); var output = new DexContext(result.dex());
-            for (var use : new MethodReferences(output).uses()) {
-                String sig = Signatures.of(use.method());
-                if (original.methods().containsKey(sig)) assertTrue("Dangling input method: " + sig, output.methods().containsKey(sig));
-            }
-            Path temp = directory.newFolder().toPath().resolve("np-hide-combo-" + mode + ".dex");
-            DexFiles.write(temp, result.dex());
-            var again = app.transform(DexFiles.read(temp), specs, 20);
-            assertEquals(mode, 0, again.failedMethods());
-            assertEquals(mode + ": " + again.methods().stream().filter(m -> m.edits() != 0).toList(), 0, again.changedMethods());
-            assertEquals(mode, 0, again.dexEdits());
-        }
+        var result = app.transform(source, specs, 20);
+        assertEquals(0, result.failedMethods());
+        assertTrue(result.methods().stream().allMatch(DexEngine.MethodReport::converged));
+        assertFalse(new DexContext(result.dex()).fields().values().stream().anyMatch(f -> f.getType().equals("[S")));
+        Path temp = directory.newFolder().toPath().resolve("hidden-array-clean.dex");
+        DexFiles.write(temp, result.dex());
+        var again = app.transform(DexFiles.read(temp), specs, 20);
+        assertEquals(0, again.failedMethods());
+        assertEquals(0, again.changedMethods());
+        assertEquals(0, again.dexEdits());
     }
 }

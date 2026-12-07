@@ -80,7 +80,20 @@ public final class NpSynthetic {
                 null,
                 Set.of(),
                 List.of(guardField),
-                List.of(hashMethod(owner), guardMethod(owner, GUARD_FIELD_NAME, guardKey), decoderMethod(owner)));
+                List.of(
+                        hashMethod(owner),
+                        guardMethod(owner, GUARD_FIELD_NAME, guardKey),
+                        decoderMethod(owner),
+                        stringHelperMethod(owner)));
+    }
+
+    public static Method stringHelperMethod(String owner) {
+        var b = new MethodImplementationBuilder(1);
+        b.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 0));
+        return new ImmutableMethod(
+                owner, "str",
+                List.of(new ImmutableMethodParameter("Ljava/lang/String;", Set.of(), null)),
+                "Ljava/lang/String;", PUBLIC_STATIC, Set.of(), Set.of(), b.getMethodImplementation());
     }
 
     public static Method hashMethod(String owner) {
