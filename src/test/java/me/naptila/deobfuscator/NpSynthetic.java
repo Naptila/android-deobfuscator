@@ -117,14 +117,14 @@ public final class NpSynthetic {
     }
 
     public static Method decoderMethod(String owner, String name, int accessFlags) {
-        var b = new MethodImplementationBuilder(8);
-        b.addInstruction(new BuilderInstruction22c(Opcode.NEW_ARRAY, 0, 6, new ImmutableTypeReference("[C")));
+        var b = new MethodImplementationBuilder(7);
+        b.addInstruction(new BuilderInstruction22c(Opcode.NEW_ARRAY, 0, 5, new ImmutableTypeReference("[C")));
         b.addInstruction(new BuilderInstruction11n(Opcode.CONST_4, 1, 0));
         b.addLabel("loop");
-        b.addInstruction(new BuilderInstruction22t(Opcode.IF_GE, 1, 6, b.getLabel("done")));
-        b.addInstruction(new BuilderInstruction23x(Opcode.ADD_INT, 2, 5, 1));
-        b.addInstruction(new BuilderInstruction23x(Opcode.AGET_SHORT, 2, 4, 2));
-        b.addInstruction(new BuilderInstruction23x(Opcode.XOR_INT, 2, 2, 7));
+        b.addInstruction(new BuilderInstruction22t(Opcode.IF_GE, 1, 5, b.getLabel("done")));
+        b.addInstruction(new BuilderInstruction23x(Opcode.ADD_INT, 2, 4, 1));
+        b.addInstruction(new BuilderInstruction23x(Opcode.AGET_SHORT, 2, 3, 2));
+        b.addInstruction(new BuilderInstruction23x(Opcode.XOR_INT, 2, 2, 6));
         b.addInstruction(new BuilderInstruction12x(Opcode.INT_TO_CHAR, 2, 2));
         b.addInstruction(new BuilderInstruction23x(Opcode.APUT_CHAR, 2, 0, 1));
         b.addInstruction(new BuilderInstruction22b(Opcode.ADD_INT_LIT8, 1, 1, 1));
