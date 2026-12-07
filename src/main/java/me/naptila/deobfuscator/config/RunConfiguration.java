@@ -16,6 +16,7 @@ public record RunConfiguration(Path input, Path output, Path report, boolean dry
                 new TransformerSpec("np.numbers"),
                 new TransformerSpec("np.instructions"),
                 new TransformerSpec("np.strings"),
+                new TransformerSpec("dex.inline-trampolines"),
                 new TransformerSpec("strings.decrypt"),
                 new TransformerSpec("strings.eval"),
                 new TransformerSpec("np.opaque-predicates"),

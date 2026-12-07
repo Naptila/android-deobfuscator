@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.Set;
 import me.naptila.deobfuscator.app.Deobfuscator;
 import me.naptila.deobfuscator.config.RunConfiguration;
+import me.naptila.deobfuscator.config.TransformerOptions;
+import me.naptila.deobfuscator.config.TransformerSpec;
 import me.naptila.deobfuscator.dex.BranchThreading;
 import me.naptila.deobfuscator.dex.CodeGraph;
 import me.naptila.deobfuscator.dex.ConditionalCopies;
@@ -53,6 +55,7 @@ import org.jf.dexlib2.builder.instruction.BuilderInstruction31t;
 import org.jf.dexlib2.builder.instruction.BuilderInstruction32x;
 import org.jf.dexlib2.builder.instruction.BuilderInstruction35c;
 import org.jf.dexlib2.builder.instruction.BuilderInstruction3rc;
+import org.jf.dexlib2.builder.instruction.BuilderInstruction3rc;
 import org.jf.dexlib2.builder.instruction.BuilderInstruction51l;
 import org.jf.dexlib2.builder.instruction.BuilderPackedSwitchPayload;
 import org.jf.dexlib2.iface.ClassDef;
@@ -60,6 +63,9 @@ import org.jf.dexlib2.iface.DexFile;
 import org.jf.dexlib2.iface.ExceptionHandler;
 import org.jf.dexlib2.iface.Field;
 import org.jf.dexlib2.iface.Method;
+import org.jf.dexlib2.iface.instruction.Instruction;
+import org.jf.dexlib2.iface.instruction.ReferenceInstruction;
+import org.jf.dexlib2.iface.reference.MethodReference;
 import org.jf.dexlib2.iface.instruction.NarrowLiteralInstruction;
 import org.jf.dexlib2.iface.instruction.OneRegisterInstruction;
 import org.jf.dexlib2.iface.instruction.VariableRegisterInstruction;
@@ -659,5 +665,109 @@ public class DexResidualCleanupTest {
         esc.addInstruction(new BuilderInstruction22c(Opcode.NEW_ARRAY, 1, 0, new ImmutableTypeReference("[B")));
         esc.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 1));
         assertEquals(0, DeadArrayAllocations.remove(new MethodContext(Fixtures.method("escape", List.of(), "[B", esc.getMethodImplementation()))));
+    }
+
+    @Test
+    public void forwardingTrampolinesInlineRangeAndVirtualCallsPruneDeadAndGuardSafety() {
+        var targetRange = new ImmutableMethodReference("Lsample/Target;", "mix", List.of("J", "J", "I"), "J");
+        var targetVirt = new ImmutableMethodReference("Ljava/lang/String;", "length", List.of(), "I");
+        var trampRange = new ImmutableMethodReference(OWNER, "trampRange", List.of("J", "J", "I"), "J");
+        var trampVirt = new ImmutableMethodReference(OWNER, "trampVirt", List.of("Ljava/lang/String;"), "I");
+        var trampReorder = new ImmutableMethodReference(OWNER, "trampReorder", List.of("I", "I"), "I");
+        var targetTwo = new ImmutableMethodReference("Lsample/Target;", "sub", List.of("I", "I"), "I");
+        var trampSide = new ImmutableMethodReference("Lsample/Side;", "trampSide", List.of("Ljava/lang/String;"), "I");
+
+        // Trampoline 1: invoke-static/range with wide J, J, I (5 register slots: v0..v4) wrapped in goto bounce
+        var rb = new MethodImplementationBuilder(5);
+        Fixtures.go(rb, "body");
+        rb.addLabel("body");
+        rb.addInstruction(new BuilderInstruction3rc(Opcode.INVOKE_STATIC_RANGE, 0, 5, targetRange));
+        rb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_WIDE, 0));
+        rb.addInstruction(new BuilderInstruction11x(Opcode.RETURN_WIDE, 0));
+        Method mTrampRange = Fixtures.method("trampRange", List.of(
+                new ImmutableMethodParameter("J", null, null),
+                new ImmutableMethodParameter("J", null, null),
+                new ImmutableMethodParameter("I", null, null)), "J", rb.getMethodImplementation());
+
+        // Trampoline 2: invoke-virtual forwarding
+        var vb = new MethodImplementationBuilder(2);
+        vb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_VIRTUAL, 1, 1, 0, 0, 0, 0, targetVirt));
+        vb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT, 0));
+        vb.addInstruction(new BuilderInstruction11x(Opcode.RETURN, 0));
+        Method mTrampVirt = Fixtures.method("trampVirt", List.of(
+                new ImmutableMethodParameter("Ljava/lang/String;", null, null)), "I", vb.getMethodImplementation());
+
+        // Counterexample 1: reordered arguments (p1, p0) -> must NOT be inlined
+        var ob = new MethodImplementationBuilder(2);
+        ob.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 2, 1, 0, 0, 0, 0, targetTwo));
+        ob.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT, 0));
+        ob.addInstruction(new BuilderInstruction11x(Opcode.RETURN, 0));
+        Method mTrampReorder = Fixtures.method("trampReorder", List.of(
+                new ImmutableMethodParameter("I", null, null),
+                new ImmutableMethodParameter("I", null, null)), "I", ob.getMethodImplementation());
+
+        // Caller exercising range (start=2, count=5 -> v2..v6!), virtual, reorder, side-effect clinit, and disjoint reflection
+        var cb = new MethodImplementationBuilder(8);
+        cb.addInstruction(new BuilderInstruction3rc(Opcode.INVOKE_STATIC_RANGE, 2, 5, trampRange));
+        cb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_WIDE, 0));
+        Fixtures.string(cb, 7, "hello");
+        cb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 1, 7, 0, 0, 0, 0, trampVirt));
+        cb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT, 6));
+        cb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 2, 6, 6, 0, 0, 0, trampReorder));
+        cb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT, 6));
+        cb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 1, 7, 0, 0, 0, 0, trampSide));
+        cb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT, 6));
+        // Disjoint constant reflection lookup must not block pruning unrelated dead trampolines
+        Fixtures.string(cb, 7, "otherMethod");
+        cb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_VIRTUAL, 3, 7, 7, 7, 0, 0,
+                new ImmutableMethodReference("Ljava/lang/Class;", "getDeclaredMethod",
+                        List.of("Ljava/lang/String;", "[Ljava/lang/Class;"), "Ljava/lang/reflect/Method;")));
+        cb.addInstruction(new BuilderInstruction11x(Opcode.RETURN_WIDE, 0));
+        Method caller = Fixtures.method("caller", List.of(), "J", cb.getMethodImplementation());
+
+        // Counterexample 2: cross-class trampoline with side-effecting <clinit>
+        var clb = new MethodImplementationBuilder(1);
+        clb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 0, 0, 0, 0, 0, 0,
+                new ImmutableMethodReference("Lsample/Hook;", "ping", List.of(), "V")));
+        clb.addInstruction(new BuilderInstruction10x(Opcode.RETURN_VOID));
+        Method sideClinit = new ImmutableMethod("Lsample/Side;", "<clinit>", List.of(), "V",
+                AccessFlags.STATIC.getValue() | AccessFlags.CONSTRUCTOR.getValue(), Set.of(), Set.of(), clb.getMethodImplementation());
+        Method sideTramp = new ImmutableMethod("Lsample/Side;", "trampSide",
+                List.of(new ImmutableMethodParameter("Ljava/lang/String;", null, null)), "I",
+                AccessFlags.PUBLIC.getValue() | AccessFlags.STATIC.getValue(), Set.of(), Set.of(), vb.getMethodImplementation());
+
+        ClassDef ownerCls = new ImmutableClassDef(OWNER, AccessFlags.PUBLIC.getValue(), "Ljava/lang/Object;",
+                List.of(), null, Set.of(), List.of(), List.of(caller, mTrampRange, mTrampVirt, mTrampReorder));
+        ClassDef sideCls = new ImmutableClassDef("Lsample/Side;", AccessFlags.PUBLIC.getValue(), "Ljava/lang/Object;",
+                List.of(), null, Set.of(), List.of(), List.of(sideClinit, sideTramp));
+        DexFile input = new ImmutableDexFile(Opcodes.forApi(28), List.of(ownerCls, sideCls));
+
+        var closedSpec = List.of(new TransformerSpec("dex.inline-trampolines",
+                TransformerOptions.empty().with("assumeClosedWorld", true)));
+        var res = new Deobfuscator(TransformerRegistry.discover()).transform(input, closedSpec, 10);
+        assertEquals(0, res.failedMethods());
+        DexContext out = new DexContext(res.dex());
+        // Dead inlined trampolines pruned; non-inlined trampReorder & sideTramp retained
+        assertFalse(out.methods().containsKey(Signatures.of(mTrampRange)));
+        assertFalse(out.methods().containsKey(Signatures.of(mTrampVirt)));
+        assertTrue(out.methods().containsKey(Signatures.of(mTrampReorder)));
+        assertTrue(out.methods().containsKey(Signatures.of(sideTramp)));
+        // Verify BuilderInstruction3rc preserved exact start=2, count=5!
+        Method outCaller = out.methods().get(Signatures.of(caller));
+        List<Instruction> insns = new ArrayList<>();
+        outCaller.getImplementation().getInstructions().forEach(insns::add);
+        var rangeInsn = (org.jf.dexlib2.iface.instruction.RegisterRangeInstruction) insns.get(0);
+        assertEquals(Opcode.INVOKE_STATIC_RANGE, insns.get(0).getOpcode());
+        assertEquals(2, rangeInsn.getStartRegister());
+        assertEquals(5, rangeInsn.getRegisterCount());
+        assertEquals(Signatures.of(targetRange), Signatures.of((MethodReference) ((ReferenceInstruction) insns.get(0)).getReference()));
+        assertEquals(Opcode.INVOKE_VIRTUAL, insns.get(3).getOpcode());
+        assertEquals(Signatures.of(targetVirt), Signatures.of((MethodReference) ((ReferenceInstruction) insns.get(3)).getReference()));
+        // Idempotent on second run
+        assertEquals(0, new Deobfuscator(TransformerRegistry.discover()).transform(res.dex(), closedSpec, 10).changedMethods());
+        // Open-world mode keeps public trampolines even after inlining
+        var openRes = new Deobfuscator(TransformerRegistry.discover()).transform(input,
+                List.of(new TransformerSpec("dex.inline-trampolines")), 10);
+        assertTrue(new DexContext(openRes.dex()).methods().containsKey(Signatures.of(mTrampVirt)));
     }
 }
