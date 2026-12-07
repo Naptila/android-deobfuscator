@@ -8,6 +8,7 @@ import me.naptila.deobfuscator.dex.*;
 import me.naptila.deobfuscator.io.DexFiles;
 import me.naptila.deobfuscator.strings.StringFogXorDecoder;
 import me.naptila.deobfuscator.strings.StringDecoder;
+import me.naptila.deobfuscator.transformers.strings.PureStringDecryptTransformer;
 import me.naptila.deobfuscator.transformers.strings.StringDecryptTransformer;
 import org.jf.dexlib2.*;
 import org.jf.dexlib2.builder.MethodImplementationBuilder;
@@ -676,5 +677,171 @@ public class StringFogXorTest {
         b.addCatch("Ljava/lang/Exception;", b.getLabel("start"), b.getLabel("end"), b.getLabel("handler"));
         return Fixtures.method("cast", unknown ? List.of(new ImmutableMethodParameter("Ljava/lang/Object;", Set.of(), null)) : List.of(),
                 "Ljava/lang/String;", b.getMethodImplementation());
+    }
+
+    @Test public void pureStringEvaluatorDecryptsBytesAndBoxedZeroAndGuardsPurityAndAliasing() {
+        var xorRef = new ImmutableMethodReference("Lsample/EvalDec;", "xorBytes", List.of("[B", "[B"), "Ljava/lang/String;");
+        var hexRef = new ImmutableMethodReference("Lsample/EvalDec;", "hexZero", List.of("Ljava/lang/String;"), "Ljava/lang/String;");
+        var impureRef = new ImmutableMethodReference("Lsample/EvalDec;", "impure", List.of("[B", "[B"), "Ljava/lang/String;");
+        var plainRef = new ImmutableMethodReference("Lsample/EvalDec;", "format", List.of("Ljava/lang/String;"), "Ljava/lang/String;");
+        var sideField = new ImmutableFieldReference("Lsample/EvalDec;", "COUNTER", "I");
+
+        // xorBytes([B[B)Ljava/lang/String; — mutates arg 0 in-place and constructs UTF-8 String
+        var xb = new MethodImplementationBuilder(7);
+        xb.addInstruction(new BuilderInstruction12x(Opcode.ARRAY_LENGTH, 0, 5));
+        xb.addInstruction(new BuilderInstruction12x(Opcode.ARRAY_LENGTH, 1, 6));
+        Fixtures.integer(xb, 2, 0);
+        xb.addLabel("loop");
+        xb.addInstruction(new BuilderInstruction22t(Opcode.IF_GE, 2, 0, xb.getLabel("done")));
+        xb.addInstruction(new BuilderInstruction23x(Opcode.REM_INT, 3, 2, 1));
+        xb.addInstruction(new BuilderInstruction23x(Opcode.AGET_BYTE, 4, 5, 2));
+        xb.addInstruction(new BuilderInstruction23x(Opcode.AGET_BYTE, 3, 6, 3));
+        xb.addInstruction(new BuilderInstruction12x(Opcode.XOR_INT_2ADDR, 4, 3));
+        xb.addInstruction(new BuilderInstruction12x(Opcode.INT_TO_BYTE, 4, 4));
+        xb.addInstruction(new BuilderInstruction23x(Opcode.APUT_BYTE, 4, 5, 2));
+        xb.addInstruction(new BuilderInstruction22b(Opcode.ADD_INT_LIT8, 2, 2, 1));
+        Fixtures.go(xb, "loop");
+        xb.addLabel("done");
+        xb.addInstruction(new BuilderInstruction21c(Opcode.NEW_INSTANCE, 0, new ImmutableTypeReference("Ljava/lang/String;")));
+        xb.addInstruction(new BuilderInstruction21c(Opcode.SGET_OBJECT, 1,
+                new ImmutableFieldReference("Ljava/nio/charset/StandardCharsets;", "UTF_8", "Ljava/nio/charset/Charset;")));
+        xb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_DIRECT, 3, 0, 5, 1, 0, 0,
+                new ImmutableMethodReference("Ljava/lang/String;", "<init>", List.of("[B", "Ljava/nio/charset/Charset;"), "V")));
+        xb.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 0));
+        Method xorMethod = proxyMethod("Lsample/EvalDec;", "xorBytes", List.of("[B", "[B"), "Ljava/lang/String;", xb.getMethodImplementation());
+
+        // hexZero(String) — exercises boxed Integer.valueOf("00", 16).byteValue() -> 0x00 byte
+        var hb = new MethodImplementationBuilder(5);
+        Fixtures.integer(hb, 0, 1);
+        hb.addInstruction(new BuilderInstruction22c(Opcode.NEW_ARRAY, 1, 0, new ImmutableTypeReference("[B")));
+        Fixtures.integer(hb, 2, 16);
+        hb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 2, 4, 2, 0, 0, 0,
+                new ImmutableMethodReference("Ljava/lang/Integer;", "valueOf", List.of("Ljava/lang/String;", "I"), "Ljava/lang/Integer;")));
+        hb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 2));
+        hb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_VIRTUAL, 1, 2, 0, 0, 0, 0,
+                new ImmutableMethodReference("Ljava/lang/Integer;", "byteValue", List.of(), "B")));
+        hb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT, 2));
+        hb.addInstruction(new BuilderInstruction22b(Opcode.XOR_INT_LIT8, 2, 2, 0x41));
+        Fixtures.integer(hb, 3, 0);
+        hb.addInstruction(new BuilderInstruction23x(Opcode.APUT_BYTE, 2, 1, 3));
+        hb.addInstruction(new BuilderInstruction21c(Opcode.NEW_INSTANCE, 0, new ImmutableTypeReference("Ljava/lang/String;")));
+        hb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_DIRECT, 2, 0, 1, 0, 0, 0,
+                new ImmutableMethodReference("Ljava/lang/String;", "<init>", List.of("[B"), "V")));
+        hb.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 0));
+        Method hexMethod = proxyMethod("Lsample/EvalDec;", "hexZero", List.of("Ljava/lang/String;"), "Ljava/lang/String;", hb.getMethodImplementation());
+
+        // impure([B[B) — mutates static field outside <clinit>, must NOT be decrypted
+        var ib = new MethodImplementationBuilder(4);
+        Fixtures.integer(ib, 0, 1);
+        ib.addInstruction(new BuilderInstruction21c(Opcode.SPUT, 0, sideField));
+        ib.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 2, 2, 3, 0, 0, 0, xorRef));
+        ib.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 0));
+        ib.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 0));
+        Method impureMethod = proxyMethod("Lsample/EvalDec;", "impure", List.of("[B", "[B"), "Ljava/lang/String;", ib.getMethodImplementation());
+
+        // format(String) — ordinary StringBuilder helper without decoding primitives, must NOT be folded
+        var pb = new MethodImplementationBuilder(3);
+        pb.addInstruction(new BuilderInstruction21c(Opcode.NEW_INSTANCE, 0, new ImmutableTypeReference("Ljava/lang/StringBuilder;")));
+        pb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_DIRECT, 1, 0, 0, 0, 0, 0,
+                new ImmutableMethodReference("Ljava/lang/StringBuilder;", "<init>", List.of(), "V")));
+        pb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_VIRTUAL, 2, 0, 2, 0, 0, 0,
+                new ImmutableMethodReference("Ljava/lang/StringBuilder;", "append", List.of("Ljava/lang/String;"), "Ljava/lang/StringBuilder;")));
+        pb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_VIRTUAL, 1, 0, 0, 0, 0, 0,
+                new ImmutableMethodReference("Ljava/lang/StringBuilder;", "toString", List.of(), "Ljava/lang/String;")));
+        pb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 0));
+        pb.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 0));
+        Method plainMethod = proxyMethod("Lsample/EvalDec;", "format", List.of("Ljava/lang/String;"), "Ljava/lang/String;", pb.getMethodImplementation());
+
+        // Caller 1: fresh dead byte[] -> decrypted AND call removed
+        byte[] plain = "Hi!".getBytes(StandardCharsets.UTF_8);
+        byte[] key = {0x15, 0x2a};
+        byte[] enc = new byte[plain.length];
+        for (int i = 0; i < plain.length; i++) enc[i] = (byte) (plain[i] ^ key[i % key.length]);
+        Method freshCaller = evalCaller("fresh", xorRef, enc, key, false);
+        // Caller 2: array stays live after call (returned via side read) -> decrypted, call RETAINED
+        Method liveCaller = evalCaller("liveArg", xorRef, enc, key, true);
+        // Caller 3: impure decryptor -> untouched
+        Method impureCaller = evalCaller("impureCall", impureRef, enc, key, false);
+        // Caller 4: boxed-zero hex helper -> decrypted to "A" and call removed
+        var hc = new MethodImplementationBuilder(2);
+        Fixtures.string(hc, 0, "00");
+        hc.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 1, 0, 0, 0, 0, 0, hexRef));
+        hc.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 0));
+        hc.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 0));
+        Method hexCaller = proxyMethod("Lsample/Caller;", "hexCall", List.of(), "Ljava/lang/String;", hc.getMethodImplementation());
+        // Caller 5: ordinary business helper -> untouched
+        var pc = new MethodImplementationBuilder(2);
+        Fixtures.string(pc, 0, "keep");
+        pc.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 1, 0, 0, 0, 0, 0, plainRef));
+        pc.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 0));
+        pc.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 0));
+        Method plainCaller = proxyMethod("Lsample/Caller;", "plainCall", List.of(), "Ljava/lang/String;", pc.getMethodImplementation());
+
+        ClassDef decCls = new ImmutableClassDef("Lsample/EvalDec;", AccessFlags.PUBLIC.getValue(), "Ljava/lang/Object;",
+                List.of(), null, Set.of(),
+                List.of(new ImmutableField("Lsample/EvalDec;", "COUNTER", "I", AccessFlags.STATIC.getValue(), null, Set.of(), Set.of())),
+                List.of(xorMethod, hexMethod, impureMethod, plainMethod));
+        ClassDef callerCls = proxyClass("Lsample/Caller;", List.of(freshCaller, liveCaller, impureCaller, hexCaller, plainCaller));
+        DexFile dex = new ImmutableDexFile(Opcodes.forApi(28), List.of(decCls, callerCls));
+
+        var result = new DexEngine(List.of(new PureStringDecryptTransformer(true)), 5).transform(dex);
+        assertEquals(0, result.failedMethods());
+        DexContext out = new DexContext(result.dex());
+        assertEquals(List.of("Hi!"), constStrings(out.methods().get(Signatures.of(freshCaller))));
+        assertEquals(0, staticInvokeCount(out.methods().get(Signatures.of(freshCaller))));
+        assertEquals(List.of("Hi!", "empty"), constStrings(out.methods().get(Signatures.of(liveCaller))));
+        assertEquals(1, staticInvokeCount(out.methods().get(Signatures.of(liveCaller))));
+        assertEquals(List.of(), constStrings(out.methods().get(Signatures.of(impureCaller))));
+        assertEquals(1, staticInvokeCount(out.methods().get(Signatures.of(impureCaller))));
+        assertEquals(List.of("A"), constStrings(out.methods().get(Signatures.of(hexCaller))));
+        assertEquals(0, staticInvokeCount(out.methods().get(Signatures.of(hexCaller))));
+        assertEquals(List.of("keep"), constStrings(out.methods().get(Signatures.of(plainCaller))));
+        assertEquals(1, staticInvokeCount(out.methods().get(Signatures.of(plainCaller))));
+        assertEquals(0, new DexEngine(List.of(new PureStringDecryptTransformer(true)), 5).transform(result.dex()).changedMethods());
+    }
+
+    private static Method evalCaller(String name, MethodReference target, byte[] data, byte[] key, boolean keepArgLive) {
+        var b = new MethodImplementationBuilder(5);
+        Fixtures.integer(b, 0, data.length);
+        b.addInstruction(new BuilderInstruction22c(Opcode.NEW_ARRAY, 1, 0, new ImmutableTypeReference("[B")));
+        b.addInstruction(new BuilderInstruction31t(Opcode.FILL_ARRAY_DATA, 1, b.getLabel("d")));
+        Fixtures.integer(b, 0, key.length);
+        b.addInstruction(new BuilderInstruction22c(Opcode.NEW_ARRAY, 2, 0, new ImmutableTypeReference("[B")));
+        b.addInstruction(new BuilderInstruction31t(Opcode.FILL_ARRAY_DATA, 2, b.getLabel("k")));
+        b.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 2, 1, 2, 0, 0, 0, target));
+        b.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 3));
+        if (keepArgLive) {
+            b.addInstruction(new BuilderInstruction12x(Opcode.ARRAY_LENGTH, 4, 1));
+            b.addInstruction(new BuilderInstruction21t(Opcode.IF_NEZ, 4, b.getLabel("ret")));
+            Fixtures.string(b, 3, "empty");
+            b.addLabel("ret");
+        }
+        b.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 3));
+        b.addLabel("d");
+        List<Number> dl = new ArrayList<>(); for (byte x : data) dl.add(x);
+        b.addInstruction(new BuilderArrayPayload(1, dl));
+        b.addLabel("k");
+        List<Number> kl = new ArrayList<>(); for (byte x : key) kl.add(x);
+        b.addInstruction(new BuilderArrayPayload(1, kl));
+        return proxyMethod("Lsample/Caller;", name, List.of(), "Ljava/lang/String;", b.getMethodImplementation());
+    }
+
+    private static List<String> constStrings(Method method) {
+        List<String> out = new ArrayList<>();
+        for (var i : method.getImplementation().getInstructions()) {
+            if ((i.getOpcode() == Opcode.CONST_STRING || i.getOpcode() == Opcode.CONST_STRING_JUMBO)
+                    && i instanceof ReferenceInstruction r && r.getReference() instanceof StringReference s) {
+                out.add(s.getString());
+            }
+        }
+        return out;
+    }
+
+    private static int staticInvokeCount(Method method) {
+        int count = 0;
+        for (var i : method.getImplementation().getInstructions()) {
+            if (CodeGraph.isStaticInvoke(i.getOpcode())) count++;
+        }
+        return count;
     }
 }

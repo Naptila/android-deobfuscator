@@ -28,7 +28,11 @@ public record TransformerOptions(Map<String, Object> values) {
     }
 
     public boolean bool(String key) {
-        Object value = values.getOrDefault(key, false);
+        return bool(key, false);
+    }
+
+    public boolean bool(String key, boolean defaultValue) {
+        Object value = values.getOrDefault(key, defaultValue);
         if (!(value instanceof Boolean enabled)) throw new IllegalArgumentException(key + " must be a boolean");
         return enabled;
     }

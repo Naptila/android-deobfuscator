@@ -17,6 +17,7 @@ public record RunConfiguration(Path input, Path output, Path report, boolean dry
                 new TransformerSpec("np.instructions"),
                 new TransformerSpec("np.strings"),
                 new TransformerSpec("strings.decrypt"),
+                new TransformerSpec("strings.eval"),
                 new TransformerSpec("np.opaque-predicates"),
                 new TransformerSpec("np.dispatcher"),
                 new TransformerSpec("np.flower"),

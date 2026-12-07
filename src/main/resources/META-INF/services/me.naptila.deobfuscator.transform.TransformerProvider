@@ -9,6 +9,7 @@ me.naptila.deobfuscator.transformers.np.controlflow.DispatcherTransformer$Provid
 me.naptila.deobfuscator.transformers.np.controlflow.FlowerTransformer$Provider
 me.naptila.deobfuscator.transformers.np.NpCleanup$Provider
 me.naptila.deobfuscator.transformers.strings.StringDecryptTransformer$Provider
+me.naptila.deobfuscator.transformers.strings.PureStringDecryptTransformer$Provider
 me.naptila.deobfuscator.transformers.cleanup.ConstantSwitchTransformer$Provider
 me.naptila.deobfuscator.transformers.cleanup.ControlFlowSimplifyTransformer$Provider
 me.naptila.deobfuscator.transformers.cleanup.UnreachableCodeTransformer$Provider
