@@ -53,11 +53,18 @@ final class DirectReflectionCalls {
     private final ReflectionModel model;
     private final MemberResolver resolver;
     private final AccessorFactory accessors;
+    private final Map<String, ReflectionModel.Entry> bridges;
 
     DirectReflectionCalls(ReflectionModel model, MemberResolver resolver, AccessorFactory accessors) {
+        this(model, resolver, accessors, Map.of());
+    }
+
+    DirectReflectionCalls(ReflectionModel model, MemberResolver resolver, AccessorFactory accessors,
+                          Map<String, ReflectionModel.Entry> bridges) {
         this.model = model;
         this.resolver = resolver;
         this.accessors = accessors;
+        this.bridges = bridges;
     }
 
     int run(MethodContext context) {
@@ -65,7 +72,7 @@ final class DirectReflectionCalls {
         if (g.size() == 0) return 0;
         boolean hasCalls = false;
         for (int i = 0; i < g.size(); i++) {
-            if (dispatcher(g.at(i)) != null) {
+            if (dispatcher(g.at(i)) != null || bridgeEntry(g.at(i)) != null) {
                 hasCalls = true;
                 break;
             }
@@ -79,12 +86,15 @@ final class DirectReflectionCalls {
         List<Plan> plans = new ArrayList<>();
 
         for (int i = 0; i < g.size(); i++) {
-            var entries = dispatcher(g.at(i));
-            if (entries == null) continue;
-            Constants state = constants.before(i);
             int[] args = ConstantEvaluator.arguments(g.at(i));
-            if (state == null || !(state.get(args[0]) instanceof Integer id)) continue;
-            var entry = entries.get(id);
+            ReflectionModel.Entry entry = bridgeEntry(g.at(i));
+            if (entry == null) {
+                var entries = dispatcher(g.at(i));
+                if (entries == null) continue;
+                Constants state = constants.before(i);
+                if (state == null || !(state.get(args[0]) instanceof Integer id)) continue;
+                entry = entries.get(id);
+            }
             if (entry == null || entry.target().member() == null) continue;
             Plan plan = plan(context, g, i, entry, args, constants, types, live, predecessors);
             if (plan != null) plans.add(plan);
@@ -161,6 +171,11 @@ final class DirectReflectionCalls {
                 ? model.dispatchers.get(Signatures.of(ReflectionModel.methodRef(insn))) : null;
     }
 
+    private ReflectionModel.Entry bridgeEntry(Instruction insn) {
+        return !bridges.isEmpty() && CodeGraph.isStaticInvoke(insn.getOpcode())
+                ? bridges.get(Signatures.of(ReflectionModel.methodRef(insn))) : null;
+    }
+
     private Plan plan(MethodContext context, CodeGraph g, int at, ReflectionModel.Entry entry, int[] args,
                       ConstantAnalysis constants, ReflectionTypes types, RegisterLiveness live, int[] predecessors) {
         Reference member = entry.target().member();
@@ -212,56 +227,103 @@ final class DirectReflectionCalls {
                     remove.add(allocation);
                     allocation--;
                 }
-                if (allocation < 0 || g.at(allocation).getOpcode() != Opcode.NEW_ARRAY || live.liveAfter(at, array)) return null;
-                var instruction = (TwoRegisterInstruction) g.at(allocation);
-                if (!((TypeReference) ((ReferenceInstruction) instruction).getReference()).getType().equals("[Ljava/lang/Object;")) {
-                    return null;
-                }
-                Constants state = constants.before(allocation);
-                if (state == null || !Objects.equals(state.get(instruction.getRegisterB()), params.size())) return null;
-                // A private array must not escape through any exceptional successor either.
-                for (int i = allocation + 1; i <= at; i++) {
-                    for (int handler : g.handlers(i)) {
-                        if (live.liveBefore(handler, array)) return null;
-                    }
-                }
-                int[] stores = new int[params.size()];
-                Arrays.fill(stores, -1);
-                for (int i = allocation + 1; i < at; i++) {
-                    if (i != alias && RegisterLiveness.reads(g.at(i)).get(array)) {
-                        if (g.at(i).getOpcode() != Opcode.APUT_OBJECT) return null;
-                        var store = (ThreeRegisterInstruction) g.at(i);
-                        if (store.getRegisterB() != array || store.getRegisterA() == array || store.getRegisterC() == array) return null;
-                        Constants before = constants.before(i);
-                        if (before == null || !(before.get(store.getRegisterC()) instanceof Integer index)
-                                || index < 0 || index >= stores.length) {
-                            return null;
+                if (allocation < 0 || live.liveAfter(at, array)) return null;
+                Opcode allocOp = g.at(allocation).getOpcode();
+                if (allocOp == Opcode.MOVE_RESULT_OBJECT && allocation > 0
+                        && isFilledObjectArray(g.at(allocation - 1))
+                        && g.successors(allocation - 1).equals(List.of(allocation))
+                        && predecessors[allocation] == 1) {
+                    int filled = allocation - 1;
+                    int[] elemRegs = ConstantEvaluator.arguments(g.at(filled));
+                    if (elemRegs.length != params.size()) return null;
+                    for (int i = allocation; i <= at; i++) {
+                        for (int handler : g.handlers(i)) {
+                            if (live.liveBefore(handler, array)) return null;
                         }
-                        stores[index] = i;
-                        remove.add(i);
                     }
-                }
-                for (int n = 0; n < params.size(); n++) {
-                    if (stores[n] < 0) return null;
-                    int store = stores[n], source = ((ThreeRegisterInstruction) g.at(store)).getRegisterA();
-                    String type = params.get(n);
-                    ReflectionTypes.Fact fact = types.get(store, source);
-                    if (ReflectionCode.reference(type)) {
-                        if (!assignable(fact, type)) return null;
-                        captures.add(new Capture(store, source, type, words));
-                    } else {
-                        if (fact == null || !fact.type().equals(ReflectionCode.box(type))
-                                || fact.boxing() <= allocation || fact.boxing() >= store) {
-                            return null;
+                    for (int i = allocation + 1; i < at; i++) {
+                        if (i != alias && RegisterLiveness.reads(g.at(i)).get(array)) return null;
+                    }
+                    int earliest = filled;
+                    for (int n = 0; n < params.size(); n++) {
+                        int source = elemRegs[n];
+                        String type = params.get(n);
+                        ReflectionTypes.Fact fact = types.get(filled, source);
+                        if (ReflectionCode.reference(type)) {
+                            if (!assignable(fact, type)) return null;
+                            captures.add(new Capture(filled, source, type, words));
+                        } else {
+                            if (fact == null || !fact.type().equals(ReflectionCode.box(type))
+                                    || fact.boxing() < 0 || fact.boxing() >= filled) {
+                                return null;
+                            }
+                            MethodReference box = ReflectionModel.methodRef(g.at(fact.boxing()));
+                            if (!box.getParameterTypes().equals(List.of(type))) return null;
+                            for (int i = fact.boxing(); i < filled; i++) {
+                                if (g.successors(i).size() != 1 || g.successors(i).get(0) != i + 1 || predecessors[i + 1] != 1) {
+                                    return null;
+                                }
+                            }
+                            earliest = Math.min(earliest, fact.boxing());
+                            captures.add(new Capture(fact.boxing(), ConstantEvaluator.arguments(g.at(fact.boxing()))[0], type, words));
                         }
-                        MethodReference box = ReflectionModel.methodRef(g.at(fact.boxing()));
-                        if (!box.getParameterTypes().equals(List.of(type))) return null;
-                        captures.add(new Capture(fact.boxing(), ConstantEvaluator.arguments(g.at(fact.boxing()))[0], type, words));
+                        words += ProxyInstructions.wide(type) ? 2 : 1;
                     }
-                    words += ProxyInstructions.wide(type) ? 2 : 1;
+                    remove.add(filled);
+                    remove.add(allocation);
+                    start = earliest;
+                } else {
+                    if (allocOp != Opcode.NEW_ARRAY) return null;
+                    var instruction = (TwoRegisterInstruction) g.at(allocation);
+                    if (!((TypeReference) ((ReferenceInstruction) instruction).getReference()).getType().equals("[Ljava/lang/Object;")) {
+                        return null;
+                    }
+                    Constants state = constants.before(allocation);
+                    if (state == null || !Objects.equals(state.get(instruction.getRegisterB()), params.size())) return null;
+                    // A private array must not escape through any exceptional successor either.
+                    for (int i = allocation + 1; i <= at; i++) {
+                        for (int handler : g.handlers(i)) {
+                            if (live.liveBefore(handler, array)) return null;
+                        }
+                    }
+                    int[] stores = new int[params.size()];
+                    Arrays.fill(stores, -1);
+                    for (int i = allocation + 1; i < at; i++) {
+                        if (i != alias && RegisterLiveness.reads(g.at(i)).get(array)) {
+                            if (g.at(i).getOpcode() != Opcode.APUT_OBJECT) return null;
+                            var store = (ThreeRegisterInstruction) g.at(i);
+                            if (store.getRegisterB() != array || store.getRegisterA() == array || store.getRegisterC() == array) return null;
+                            Constants before = constants.before(i);
+                            if (before == null || !(before.get(store.getRegisterC()) instanceof Integer index)
+                                    || index < 0 || index >= stores.length) {
+                                return null;
+                            }
+                            stores[index] = i;
+                            remove.add(i);
+                        }
+                    }
+                    for (int n = 0; n < params.size(); n++) {
+                        if (stores[n] < 0) return null;
+                        int store = stores[n], source = ((ThreeRegisterInstruction) g.at(store)).getRegisterA();
+                        String type = params.get(n);
+                        ReflectionTypes.Fact fact = types.get(store, source);
+                        if (ReflectionCode.reference(type)) {
+                            if (!assignable(fact, type)) return null;
+                            captures.add(new Capture(store, source, type, words));
+                        } else {
+                            if (fact == null || !fact.type().equals(ReflectionCode.box(type))
+                                    || fact.boxing() <= allocation || fact.boxing() >= store) {
+                                return null;
+                            }
+                            MethodReference box = ReflectionModel.methodRef(g.at(fact.boxing()));
+                            if (!box.getParameterTypes().equals(List.of(type))) return null;
+                            captures.add(new Capture(fact.boxing(), ConstantEvaluator.arguments(g.at(fact.boxing()))[0], type, words));
+                        }
+                        words += ProxyInstructions.wide(type) ? 2 : 1;
+                    }
+                    remove.add(allocation);
+                    start = allocation;
                 }
-                remove.add(allocation);
-                start = allocation;
             }
         }
         MethodReference target;
@@ -275,6 +337,14 @@ final class DirectReflectionCalls {
             op = Opcode.INVOKE_STATIC_RANGE;
         }
         return new Plan(at, start, target, op, isStatic ? -1 : args[1], captures, words, remove);
+    }
+
+    private static boolean isFilledObjectArray(Instruction insn) {
+        Opcode op = insn.getOpcode();
+        return (op == Opcode.FILLED_NEW_ARRAY || op == Opcode.FILLED_NEW_ARRAY_RANGE)
+                && insn instanceof ReferenceInstruction ref
+                && ref.getReference() instanceof TypeReference type
+                && type.getType().equals("[Ljava/lang/Object;");
     }
 
     private boolean assignable(ReflectionTypes.Fact fact, String expected) {

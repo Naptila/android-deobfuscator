@@ -65,6 +65,7 @@ public final class ReflectionTransformer implements DexPass, DexFinalizer {
     private ReflectionModel model;
     private MemberResolver resolver;
     private final Map<String, Method> generated = new TreeMap<>();
+    private final Map<String, ReflectionModel.Entry> bridgeEntries = new HashMap<>();
     private final Map<String, FieldReference> fieldReaders = new HashMap<>();
     private final Map<String, Boolean> stringHelpers = new HashMap<>();
 
@@ -87,6 +88,7 @@ public final class ReflectionTransformer implements DexPass, DexFinalizer {
         model = new ReflectionModel(dex);
         resolver = new MemberResolver(dex, libraries);
         generated.clear();
+        bridgeEntries.clear();
         fieldReaders.clear();
         stringHelpers.clear();
     }
@@ -101,7 +103,7 @@ public final class ReflectionTransformer implements DexPass, DexFinalizer {
         int strings = restoreStrings(context);
         int direct = 0, changed;
         DirectReflectionCalls calls = new DirectReflectionCalls(
-                model, resolver, (member, resolved, caller) -> accessor(context.dex(), member, resolved, caller));
+                model, resolver, (member, resolved, caller) -> accessor(context.dex(), member, resolved, caller), bridgeEntries);
         do {
             changed = calls.run(context);
             direct += changed;
@@ -277,7 +279,10 @@ public final class ReflectionTransformer implements DexPass, DexFinalizer {
         if (generated.containsKey(sig)) return generated.get(sig);
         if (dex.methods().containsKey(sig)) return null;
         Method method = ref == null ? ReflectionCode.string(name, entry) : ReflectionCode.member(owner, name, entry, resolved);
-        if (method != null) generated.put(sig, method);
+        if (method != null) {
+            generated.put(sig, method);
+            if (ref != null) bridgeEntries.put(sig, entry);
+        }
         return method;
     }
 

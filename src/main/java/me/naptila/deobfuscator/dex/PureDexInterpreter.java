@@ -105,6 +105,7 @@ public final class PureDexInterpreter {
     private final DexContext dex;
     private final Map<String, CodeGraph> graphs = new HashMap<>();
     private final Map<String, Map<String, Object>> staticFields = new HashMap<>();
+    private final Map<String, Optional<Object>> immutableArrays = new HashMap<>();
     private final Set<String> impureClasses = new HashSet<>();
     private final Set<String> initializing = new HashSet<>();
 
@@ -121,11 +122,159 @@ public final class PureDexInterpreter {
         try {
             ensureClinit(owner, session);
             Map<String, Object> fields = staticFields.get(owner);
-            if (fields == null) return Optional.empty();
-            return Optional.ofNullable(fields.get(fieldKey(field)));
-        } catch (RuntimeException e) {
+            if (fields != null && fields.containsKey(fieldKey(field))) {
+                return Optional.ofNullable(fields.get(fieldKey(field)));
+            }
+        } catch (RuntimeException ignored) {
+            // Fall through to immutable private static final primitive array extraction.
+        }
+        return immutableStaticArray(field);
+    }
+
+    private Optional<Object> immutableStaticArray(FieldReference field) {
+        String key = Signatures.of(field);
+        return immutableArrays.computeIfAbsent(key, ignored -> extractImmutableStaticArray(field))
+                .map(PureDexInterpreter::cloneIfArray);
+    }
+
+    private Optional<Object> extractImmutableStaticArray(FieldReference field) {
+        String type = field.getType();
+        if (!isPrimitiveArrayType(type)) return Optional.empty();
+        ClassDef cls = dex.classes().get(field.getDefiningClass());
+        if (cls == null) return Optional.empty();
+        Field def = null;
+        for (Field f : cls.getStaticFields()) {
+            if (f.getName().equals(field.getName()) && f.getType().equals(type)) {
+                def = f;
+                break;
+            }
+        }
+        if (def == null) return Optional.empty();
+        int flags = def.getAccessFlags();
+        if (!AccessFlags.PRIVATE.isSet(flags) || !AccessFlags.STATIC.isSet(flags) || !AccessFlags.FINAL.isSet(flags)) {
             return Optional.empty();
         }
+        String targetSig = Signatures.of(field);
+        Method clinit = null;
+        int sputIndex = -1;
+        // Require exactly one sput-object in <clinit> and zero writes or mutations anywhere else in the class.
+        for (Method m : cls.getMethods()) {
+            if (m.getImplementation() == null) continue;
+            CodeGraph g = graph(m);
+            boolean isClinit = m.getName().equals("<clinit>");
+            for (int i = 0; i < g.size(); i++) {
+                Instruction insn = g.at(i);
+                Opcode op = insn.getOpcode();
+                if (op == Opcode.SPUT_OBJECT
+                        && insn instanceof ReferenceInstruction ref
+                        && ref.getReference() instanceof FieldReference fr
+                        && Signatures.of(fr).equals(targetSig)) {
+                    if (!isClinit || sputIndex >= 0) return Optional.empty();
+                    clinit = m;
+                    sputIndex = i;
+                }
+            }
+        }
+        if (clinit == null || sputIndex < 0) return Optional.empty();
+        CodeGraph cg = graph(clinit);
+        int blockStart = 0;
+        for (int leader : cg.leaders()) {
+            if (leader <= sputIndex) blockStart = leader;
+            else break;
+        }
+        int arrReg = ((OneRegisterInstruction) cg.at(sputIndex)).getRegisterA();
+        // Evaluate straight-line local constants + array init within the single basic block leading to sput-object.
+        Constants state = new Constants();
+        int allocIndex = -1;
+        Object arr = null;
+        for (int i = blockStart; i < sputIndex; i++) {
+            Instruction insn = cg.at(i);
+            Opcode op = insn.getOpcode();
+            if (op == Opcode.NEW_ARRAY && ((OneRegisterInstruction) insn).getRegisterA() == arrReg) {
+                var two = (TwoRegisterInstruction) insn;
+                String arrType = ((TypeReference) ((ReferenceInstruction) insn).getReference()).getType();
+                if (!arrType.equals(type)) return Optional.empty();
+                Object lenObj = state.get(two.getRegisterB());
+                if (!(lenObj instanceof Integer len) || len < 0 || len > MAX_ARRAY_LEN) return Optional.empty();
+                try {
+                    arr = allocateArray(type, len);
+                } catch (RuntimeException e) {
+                    return Optional.empty();
+                }
+                allocIndex = i;
+                state.put(arrReg, null);
+                continue;
+            }
+            if (allocIndex >= 0 && op == Opcode.FILL_ARRAY_DATA && ((OneRegisterInstruction) insn).getRegisterA() == arrReg) {
+                int payloadIdx = cg.index(cg.address(i) + ((OffsetInstruction) insn).getCodeOffset());
+                if (!(cg.at(payloadIdx) instanceof ArrayPayload payload)) return Optional.empty();
+                try {
+                    fillArray(arr, payload);
+                } catch (RuntimeException e) {
+                    return Optional.empty();
+                }
+                continue;
+            }
+            if (allocIndex >= 0 && isPrimitiveAput(op) && ((ThreeRegisterInstruction) insn).getRegisterB() == arrReg) {
+                var three = (ThreeRegisterInstruction) insn;
+                Object idxObj = state.get(three.getRegisterC());
+                Object valObj = state.get(three.getRegisterA());
+                if (!(idxObj instanceof Integer idx) || !(valObj instanceof Integer val)) return Optional.empty();
+                try {
+                    putArrayElem(op, arr, idx, val);
+                } catch (RuntimeException e) {
+                    return Optional.empty();
+                }
+                continue;
+            }
+            if (allocIndex >= 0 && (RegisterLiveness.reads(insn).get(arrReg) || RegisterLiveness.writes(insn).get(arrReg))) {
+                return Optional.empty();
+            }
+            ConstantEvaluator.step(insn, state);
+        }
+        if (arr == null) return Optional.empty();
+        // Verify no method in the defining class mutates elements of this private static array.
+        for (Method m : cls.getMethods()) {
+            if (m.getImplementation() == null) continue;
+            CodeGraph g = graph(m);
+            for (int i = 0; i < g.size(); i++) {
+                if (m == clinit && i >= allocIndex && i <= sputIndex) continue;
+                Opcode op = g.at(i).getOpcode();
+                if (isPrimitiveAput(op)) {
+                    // Conservatively check whether any sget-object of targetSig exists in the same method.
+                    if (readsStaticField(g, targetSig)) return Optional.empty();
+                    break;
+                }
+            }
+        }
+        return Optional.of(arr);
+    }
+
+    private static boolean readsStaticField(CodeGraph g, String fieldSig) {
+        for (int i = 0; i < g.size(); i++) {
+            Instruction insn = g.at(i);
+            if (insn.getOpcode() == Opcode.SGET_OBJECT
+                    && insn instanceof ReferenceInstruction ref
+                    && ref.getReference() instanceof FieldReference fr
+                    && Signatures.of(fr).equals(fieldSig)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isPrimitiveArrayType(String type) {
+        return switch (type) {
+            case "[B", "[C", "[S", "[I", "[J", "[Z" -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean isPrimitiveAput(Opcode op) {
+        return switch (op) {
+            case APUT, APUT_WIDE, APUT_BOOLEAN, APUT_BYTE, APUT_CHAR, APUT_SHORT -> true;
+            default -> false;
+        };
     }
 
     public Optional<EvalResult> evalString(Method method, Object[] args) {

@@ -718,4 +718,111 @@ public class NpReflectionTest {
             assertNotEquals(Opcode.INVOKE_STATIC, insn.getOpcode());
         }
     }
+
+    @Test
+    public void filledNewArrayDirectReflectionElidesAdaptersGuardsAmbiguousTypesAndEnablesStringEval() {
+        var entry = methodEntry();
+        // 1. Type-proven filled-new-array call (Long.valueOf + Integer.valueOf) -> scalarized directly, zero adapter
+        var pb = new MethodImplementationBuilder(7);
+        pb.addInstruction(new BuilderInstruction21s(Opcode.CONST_WIDE_16, 2, -32));
+        pb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 2, 2, 3, 0, 0, 0,
+                ReflectionCode.ref("Ljava/lang/Long;", "valueOf", List.of("J"), "Ljava/lang/Long;")));
+        pb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 4));
+        pb.addInstruction(Edits.constant(5, 5));
+        pb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 1, 5, 0, 0, 0, 0,
+                ReflectionCode.ref("Ljava/lang/Integer;", "valueOf", List.of("I"), "Ljava/lang/Integer;")));
+        pb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 5));
+        pb.addInstruction(new BuilderInstruction35c(Opcode.FILLED_NEW_ARRAY, 2, 4, 5, 0, 0, 0,
+                new ImmutableTypeReference("[Ljava/lang/Object;")));
+        pb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 4));
+        pb.addInstruction(Edits.constant(0, entry.id()));
+        pb.addInstruction(Edits.constant(1, 0));
+        pb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 3, 0, 1, 4, 0, 0, entry.dispatcher()));
+        pb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 0));
+        pb.addInstruction(new BuilderInstruction21c(Opcode.CHECK_CAST, 0, new ImmutableTypeReference("Ljava/lang/Long;")));
+        pb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_VIRTUAL, 1, 0, 0, 0, 0, 0,
+                ReflectionCode.ref("Ljava/lang/Long;", "longValue", List.of(), "J")));
+        pb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_WIDE, 0));
+        pb.addInstruction(new BuilderInstruction11x(Opcode.RETURN_WIDE, 0));
+        Method directFilled = new ImmutableMethod(TARGET_OWNER, "directFilled", List.of(), "J", 9, Set.of(), Set.of(), pb.getMethodImplementation());
+
+        // 2. Counterexample: filled-new-array with unboxed/ambiguous Object param -> retains guarded np$resolved$ adapter
+        var ab = new MethodImplementationBuilder(5);
+        ab.addInstruction(new BuilderInstruction35c(Opcode.FILLED_NEW_ARRAY, 2, 3, 4, 0, 0, 0,
+                new ImmutableTypeReference("[Ljava/lang/Object;")));
+        ab.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 2));
+        ab.addInstruction(Edits.constant(0, entry.id()));
+        ab.addInstruction(Edits.constant(1, 0));
+        ab.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 3, 0, 1, 2, 0, 0, entry.dispatcher()));
+        ab.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 0));
+        ab.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 0));
+        Method ambigFilled = staticMethod(TARGET_OWNER, "ambigFilled", List.of(OBJ, OBJ), OBJ, ab);
+
+        List<ClassDef> classes = new ArrayList<>();
+        for (ClassDef c : input.getClasses()) {
+            if (c.getType().equals(TARGET_OWNER)) {
+                List<Method> ms = new ArrayList<>();
+                c.getMethods().forEach(ms::add);
+                ms.add(directFilled);
+                ms.add(ambigFilled);
+                classes.add(new ImmutableClassDef(c.getType(), c.getAccessFlags(), c.getSuperclass(), c.getInterfaces(),
+                        c.getSourceFile(), c.getAnnotations(), c.getFields(), ms));
+            } else {
+                classes.add(c);
+            }
+        }
+        DexFile testDex = new ImmutableDexFile(input.getOpcodes(), classes);
+        var out = new DexEngine(List.of(new ReflectionTransformer(List.of(), true)), 5).transform(testDex);
+        assertEquals(0, out.failedMethods());
+        DexContext outCtx = new DexContext(out.dex());
+
+        Method outDirect = outCtx.methods().get(Signatures.of(directFilled));
+        boolean sawDirectTarget = false;
+        for (var insn : outDirect.getImplementation().getInstructions()) {
+            assertNotEquals(Opcode.FILLED_NEW_ARRAY, insn.getOpcode());
+            if (insn instanceof ReferenceInstruction r && r.getReference() instanceof MethodReference m) {
+                assertFalse("Direct call must not use fallback adapter", m.getName().startsWith("np$resolved$"));
+                if (Signatures.of(m).equals(Signatures.of((MethodReference) entry.target().member()))) sawDirectTarget = true;
+            }
+        }
+        assertTrue(sawDirectTarget);
+
+        Method outAmbig = outCtx.methods().get(Signatures.of(ambigFilled));
+        boolean sawAdapter = false;
+        for (var insn : outAmbig.getImplementation().getInstructions()) {
+            if (insn instanceof ReferenceInstruction r && r.getReference() instanceof MethodReference m
+                    && m.getName().startsWith("np$resolved$")) {
+                sawAdapter = true;
+            }
+        }
+        assertTrue("Ambiguous Object arguments must retain guarded fallback adapter", sawAdapter);
+
+        // 3. PureDexInterpreter extracts private static final primitive array even when <clinit> has impure reflection
+        var tblField = new ImmutableFieldReference("Lprobe/TableHolder;", "tbl", "[S");
+        var clb = new MethodImplementationBuilder(3);
+        clb.addInstruction(Edits.constant(0, 2));
+        clb.addInstruction(new BuilderInstruction22c(Opcode.NEW_ARRAY, 0, 0, new ImmutableTypeReference("[S")));
+        clb.addInstruction(Edits.constant(1, 'O' ^ 7));
+        clb.addInstruction(Edits.constant(2, 0));
+        clb.addInstruction(new BuilderInstruction23x(Opcode.APUT_SHORT, 1, 0, 2));
+        clb.addInstruction(Edits.constant(1, 'K' ^ 7));
+        clb.addInstruction(Edits.constant(2, 1));
+        clb.addInstruction(new BuilderInstruction23x(Opcode.APUT_SHORT, 1, 0, 2));
+        clb.addInstruction(new BuilderInstruction21c(Opcode.SPUT_OBJECT, 0, tblField));
+        // Unrelated impure call in same <clinit>
+        clb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 0, 0, 0, 0, 0, 0,
+                ReflectionCode.ref("Lprobe/SideEffect;", "ping", List.of(), "V")));
+        clb.addInstruction(new BuilderInstruction10x(Opcode.RETURN_VOID));
+        Method impureClinit = new ImmutableMethod("Lprobe/TableHolder;", "<clinit>", List.of(), "V",
+                AccessFlags.STATIC.getValue() | AccessFlags.CONSTRUCTOR.getValue(), Set.of(), Set.of(), clb.getMethodImplementation());
+        Field privFinalTbl = new ImmutableField("Lprobe/TableHolder;", "tbl", "[S",
+                AccessFlags.PRIVATE.getValue() | AccessFlags.STATIC.getValue() | AccessFlags.FINAL.getValue(),
+                null, Set.of(), Set.of());
+        ClassDef holder = new ImmutableClassDef("Lprobe/TableHolder;", 1, OBJ, List.of(), null, Set.of(),
+                List.of(privFinalTbl), List.of(impureClinit));
+        var interp = new me.naptila.deobfuscator.dex.PureDexInterpreter(
+                new DexContext(new ImmutableDexFile(Opcodes.getDefault(), List.of(holder))));
+        short[] extracted = (short[]) interp.staticFieldValue(tblField).orElseThrow();
+        assertArrayEquals(new short[] {'O' ^ 7, 'K' ^ 7}, extracted);
+    }
 }
