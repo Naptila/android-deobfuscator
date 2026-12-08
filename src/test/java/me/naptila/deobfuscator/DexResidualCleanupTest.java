@@ -769,5 +769,47 @@ public class DexResidualCleanupTest {
         var openRes = new Deobfuscator(TransformerRegistry.discover()).transform(input,
                 List.of(new TransformerSpec("dex.inline-trampolines")), 10);
         assertTrue(new DexContext(openRes.dex()).methods().containsKey(Signatures.of(mTrampVirt)));
+
+        // Multi-hop chain: ExternalCaller -> Helper.pubWrap -> Helper.privInner -> PkgTarget.pkgMethod
+        // Must converge in a single run (idempotent on second pass) even though privInner is private to Helper.
+        var pkgTargetRef = new ImmutableMethodReference("Lsample/PkgTarget;", "pkgMethod", List.of("I"), "I");
+        var privInnerRef = new ImmutableMethodReference("Lsample/Helper;", "privInner", List.of("I"), "I");
+        var pubWrapRef = new ImmutableMethodReference("Lsample/Helper;", "pubWrap", List.of("I"), "I");
+        var tb = new MethodImplementationBuilder(2);
+        tb.addInstruction(new BuilderInstruction11x(Opcode.RETURN, 1));
+        Method pkgTargetMethod = new ImmutableMethod("Lsample/PkgTarget;", "pkgMethod",
+                List.of(new ImmutableMethodParameter("I", null, null)), "I",
+                AccessFlags.STATIC.getValue(), Set.of(), Set.of(), tb.getMethodImplementation());
+        var ib1 = new MethodImplementationBuilder(2);
+        ib1.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 1, 1, 0, 0, 0, 0, pkgTargetRef));
+        ib1.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT, 0));
+        ib1.addInstruction(new BuilderInstruction11x(Opcode.RETURN, 0));
+        Method privInner = new ImmutableMethod("Lsample/Helper;", "privInner",
+                List.of(new ImmutableMethodParameter("I", null, null)), "I",
+                AccessFlags.PRIVATE.getValue() | AccessFlags.STATIC.getValue(), Set.of(), Set.of(), ib1.getMethodImplementation());
+        var ib2 = new MethodImplementationBuilder(2);
+        ib2.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 1, 1, 0, 0, 0, 0, privInnerRef));
+        ib2.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT, 0));
+        ib2.addInstruction(new BuilderInstruction11x(Opcode.RETURN, 0));
+        Method pubWrap = new ImmutableMethod("Lsample/Helper;", "pubWrap",
+                List.of(new ImmutableMethodParameter("I", null, null)), "I",
+                AccessFlags.PUBLIC.getValue() | AccessFlags.STATIC.getValue(), Set.of(), Set.of(), ib2.getMethodImplementation());
+        var eb = new MethodImplementationBuilder(2);
+        eb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 1, 1, 0, 0, 0, 0, pubWrapRef));
+        eb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT, 0));
+        eb.addInstruction(new BuilderInstruction11x(Opcode.RETURN, 0));
+        Method extCaller = new ImmutableMethod("Lsample/ExtCaller;", "call",
+                List.of(new ImmutableMethodParameter("I", null, null)), "I",
+                AccessFlags.PUBLIC.getValue() | AccessFlags.STATIC.getValue(), Set.of(), Set.of(), eb.getMethodImplementation());
+        DexFile chainDex = new ImmutableDexFile(Opcodes.forApi(28), List.of(
+                new ImmutableClassDef("Lsample/PkgTarget;", AccessFlags.PUBLIC.getValue(), "Ljava/lang/Object;", List.of(), null, Set.of(), List.of(), List.of(pkgTargetMethod)),
+                new ImmutableClassDef("Lsample/Helper;", AccessFlags.PUBLIC.getValue(), "Ljava/lang/Object;", List.of(), null, Set.of(), List.of(), List.of(privInner, pubWrap)),
+                new ImmutableClassDef("Lsample/ExtCaller;", AccessFlags.PUBLIC.getValue(), "Ljava/lang/Object;", List.of(), null, Set.of(), List.of(), List.of(extCaller))));
+        var chainSpec = List.of(new TransformerSpec("dex.inline-trampolines"));
+        var chainPass1 = new Deobfuscator(TransformerRegistry.discover()).transform(chainDex, chainSpec, 10);
+        assertEquals(0, chainPass1.failedMethods());
+        var chainPass2 = new Deobfuscator(TransformerRegistry.discover()).transform(chainPass1.dex(), chainSpec, 10);
+        assertEquals(0, chainPass2.changedMethods());
+        assertEquals(0, chainPass2.dexEdits());
     }
 }

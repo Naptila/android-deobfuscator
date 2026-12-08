@@ -96,9 +96,29 @@ public final class ForwardingTrampolineTransformer implements DexPass, DexFinali
             }
             if (t != null) {
                 found.put(sig, t);
-                dex.evidence().register(dex, method, id(), "dex.forwarding-trampoline.v1",
-                        List.of("target=" + Signatures.of(t.target()), "invokeOp=" + t.invokeOp().name));
             }
+        }
+        // Transitively resolve multi-hop static trampoline chains (A -> B -> Target) whenever A can
+        // legally inline B, so cross-class callers see the final accessible target on the first pass.
+        for (int round = 0; round < 8; round++) {
+            boolean changed = false;
+            for (var entry : new ArrayList<>(found.entrySet())) {
+                Trampoline t = entry.getValue();
+                if (t.invokeOp() != Opcode.INVOKE_STATIC && t.invokeOp() != Opcode.INVOKE_STATIC_RANGE) continue;
+                String nextSig = Signatures.of(t.target());
+                Trampoline next = found.get(nextSig);
+                if (next == null || nextSig.equals(entry.getKey())) continue;
+                if (Signatures.of(next.target()).equals(entry.getKey())) continue;
+                if (!canInline(t.method().getDefiningClass(), next)) continue;
+                found.put(entry.getKey(), new Trampoline(t.method(), next.invokeOp(), next.target()));
+                changed = true;
+            }
+            if (!changed) break;
+        }
+        for (var entry : found.entrySet()) {
+            Trampoline t = entry.getValue();
+            dex.evidence().register(dex, t.method(), id(), "dex.forwarding-trampoline.v1",
+                    List.of("target=" + Signatures.of(t.target()), "invokeOp=" + t.invokeOp().name));
         }
         this.trampolines = found;
     }
