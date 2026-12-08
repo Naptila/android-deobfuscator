@@ -30,7 +30,7 @@ Windows 环境请使用 `gradlew.bat` 与 `build\install\deobfuscator\bin\deobfu
 | `np.strings` | 是 | 按字节码形态识别 `short[]` XOR 字符串解密器，内联明文并回收无引用的加密表 |
 | `dex.inline-trampolines` | 是 | 内联纯静态转发跳板方法（如 Obfuscapk `CallIndirection`）并在收尾阶段清理无引用的跳板定义 |
 | `strings.decrypt` | 是 | 按精确方法签名求解 UTF-16 XOR（`xorMethods`）与 StringFog（`stringFogXorMethods`）解密调用 |
-| `strings.eval` | 是 | 在有界纯净 Dalvik 微解释器中求解通用静态字符串解密器（如 StringFog v4/v5、Obfuscapk AES/Base64/XOR），并清除死本地数组 |
+| `strings.eval` | 是 | 在有界纯净 Dalvik 微解释器中求解通用静态字符串解密器（如 LSParanoid、StringFog v4/v5、Obfuscapk AES/Base64/XOR），并清理死数组与无引用密文表 |
 | `np.opaque-predicates` | 是 | 计算已验证的字符串哈希与 `GuardInt` 辅助函数，折叠不透明条件分支 |
 | `np.dispatcher` | 是 | 还原 NP 控制流平坦化的 `switch` 状态机分发路径与共享整数状态更新 |
 | `np.flower` | 是 | 还原花指令使用的 XOR/哈希 `switch` 分发器及等值比较链 |
@@ -40,7 +40,7 @@ Windows 环境请使用 `gradlew.bat` 与 `build\install\deobfuscator\bin\deobfu
 
 未显式指定 `transformers` 时，默认按上表顺序运行前 12 条规则。单个方法在每轮规则执行后会自动运行公共清理（`dex.constant-switch`、`dex.unreachable`、`np.cleanup`），循环迭代直至字节码不再变化或达到 `maxRounds`（默认 `20` 轮）。全部方法处理完成后，跨方法收尾按“适配方法链接 → 成员与字符串改写 → 无用定义清理 → 字符串表回收”四个阶段依次执行。
 
-所有辅助类与方法均按字节码结构与语义识别，不依赖固定的类名或方法名。目前已验证覆盖 NP 管理器 3.1.54+ / 3.5.x 常见混淆预设、BlackObfuscator 2.x（深度 `-d 1`～`-d 3`）、Obfuscapk（`ConstStringEncryption`、`ArithmeticBranch`、`Goto`、`CallIndirection`）、StringFog（字节数组与 Base64 XOR）以及多选项叠加样本。遇到未知模板或证明条件不足的路径时，原指令会原样保留并在 JSON 报告中记录原因。当前未实现 NP 资源 ID 解密。
+所有辅助类与方法均按字节码结构与语义识别，不依赖固定的类名或方法名。目前已验证覆盖 NP 管理器 3.1.54+ / 3.5.x 常见混淆预设、BlackObfuscator 2.x（深度 `-d 1`～`-d 3`）、LSParanoid 0.6.x（原样、R8 重命名及与控制流平坦化叠加）、Obfuscapk（`ConstStringEncryption`、`ArithmeticBranch`、`Goto`、`CallIndirection`）、StringFog（字节数组与 Base64 XOR）以及多选项叠加样本。遇到未知模板或证明条件不足的路径时，原指令会原样保留并在 JSON 报告中记录原因。当前未实现 NP 资源 ID 解密。
 
 ## 命令行与配置文件
 

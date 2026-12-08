@@ -47,6 +47,8 @@ transformers:
     options:
       # Remove evaluated calls when purity, pure <clinit>, and dead-arg checks pass.
       removeDecryptedCalls: true
+      # Remove unreferenced public pure decryptors and their dead static final array tables.
+      assumeClosedWorld: false
   - np.opaque-predicates
   - np.dispatcher
   - np.flower
