@@ -21,6 +21,7 @@ import me.naptila.deobfuscator.dex.Edits;
 import me.naptila.deobfuscator.dex.ExceptionEdits;
 import me.naptila.deobfuscator.dex.MethodContext;
 import me.naptila.deobfuscator.dex.RegisterLiveness;
+import me.naptila.deobfuscator.dex.SwitchDispatchers;
 import me.naptila.deobfuscator.transformers.np.NpTransformer;
 import me.naptila.deobfuscator.transformers.np.analysis.IntegerExpressions;
 import me.naptila.deobfuscator.transformers.np.analysis.IntegerExpressions.Binary;
@@ -65,8 +66,10 @@ public final class InstructionTransformer extends NpTransformer {
 
     @Override
     public PassResult run(MethodContext context) {
-        if (model.helpers().owners().isEmpty()
-                || model.helpers().owners().contains(context.original().getDefiningClass())) {
+        boolean hasNp = !model.helpers().owners().isEmpty()
+                && !model.helpers().owners().contains(context.original().getDefiningClass());
+        boolean hasCff = SwitchDispatchers.hasFlatteningEvidence(context.originalGraph());
+        if (!hasNp && !hasCff) {
             return PassResult.unchanged();
         }
         int edits = 0;
