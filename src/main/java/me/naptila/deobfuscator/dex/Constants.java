@@ -35,18 +35,41 @@ public final class Constants {
 
     public void put(int register, Object value) {
         if (register < 0) throw new IllegalArgumentException("Negative register: " + register);
+        // Writing register clobbers the high half of any wide value stored in (register - 1, register).
+        if (register > 0 && register - 1 < registers.length && registers[register - 1] instanceof Long) {
+            registers[register - 1] = null;
+        }
         if (value == null) {
             if (register < registers.length) registers[register] = null;
             return;
         }
-        if (!(value instanceof Integer || value instanceof String || value instanceof FieldValue)) {
+        if (!(value instanceof Integer || value instanceof Long || value instanceof String || value instanceof FieldValue)) {
             throw new IllegalArgumentException("Unsupported constant");
         }
-        if (register >= registers.length) {
-            int cap = Math.max(16, Math.max(registers.length * 2, register + 1));
+        ensureCapacity(register + 1);
+        registers[register] = value;
+    }
+
+    public void putWide(int register, Long value) {
+        if (register < 0) throw new IllegalArgumentException("Negative register: " + register);
+        if (register > 0 && register - 1 < registers.length && registers[register - 1] instanceof Long) {
+            registers[register - 1] = null;
+        }
+        if (value == null) {
+            if (register < registers.length) registers[register] = null;
+            if (register + 1 < registers.length) registers[register + 1] = null;
+            return;
+        }
+        ensureCapacity(register + 2);
+        registers[register] = value;
+        registers[register + 1] = null;
+    }
+
+    private void ensureCapacity(int minLength) {
+        if (minLength > registers.length) {
+            int cap = Math.max(16, Math.max(registers.length * 2, minLength));
             registers = Arrays.copyOf(registers, cap);
         }
-        registers[register] = value;
     }
 
     public Constants copy() {

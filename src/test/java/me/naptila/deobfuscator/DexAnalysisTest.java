@@ -70,6 +70,10 @@ public class DexAnalysisTest {
         state.put(1, 123);
         state.put(2, 456);
         ConstantEvaluator.step(new BuilderInstruction21s(Opcode.CONST_WIDE_16, 1, 100), state);
+        assertEquals(Long.valueOf(100L), state.get(1));
+        assertNull(state.get(2));
+        state.put(2, 789);
+        ConstantEvaluator.step(new BuilderInstruction11x(Opcode.MOVE_RESULT_WIDE, 1), state);
         assertNull(state.get(1));
         assertNull(state.get(2));
     }
@@ -164,6 +168,24 @@ public class DexAnalysisTest {
         var facts = analyzeWide(b);
         assertNull(facts.valueAt(6));
         assertEquals(Long.valueOf(9), facts.valueAt(7));
+    }
+
+    @Test
+    public void constantAnalysisTracksLongConstantsShiftsAndHalfClobber() {
+        var b = new MethodImplementationBuilder(6);
+        b.addInstruction(new BuilderInstruction51l(Opcode.CONST_WIDE, 0, 0x123456789abcdef0L));
+        Fixtures.integer(b, 2, 16);
+        b.addInstruction(new BuilderInstruction23x(Opcode.USHR_LONG, 3, 0, 2));
+        b.addInstruction(new BuilderInstruction12x(Opcode.MOVE_WIDE, 0, 3));
+        // Overwriting high half v1 must invalidate Long in (v0, v1)
+        Fixtures.integer(b, 1, 99);
+        b.addInstruction(new BuilderInstruction11x(Opcode.RETURN_WIDE, 0));
+
+        CodeGraph graph = new CodeGraph(b.getMethodImplementation());
+        ConstantAnalysis facts = new ConstantAnalysis(graph);
+        assertEquals(Long.valueOf(0x123456789abcdef0L >>> 16), facts.before(3).get(3));
+        assertEquals(Long.valueOf(0x123456789abcdef0L >>> 16), facts.before(4).get(0));
+        assertNull("Writing v1 must invalidate wide constant in (v0, v1)", facts.before(5).get(0));
     }
 
     // --- LibraryTypes & MemberResolver ---
