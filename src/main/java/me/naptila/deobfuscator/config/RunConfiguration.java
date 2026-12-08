@@ -22,6 +22,7 @@ public record RunConfiguration(Path input, Path output, Path report, boolean dry
                 new TransformerSpec("np.opaque-predicates"),
                 new TransformerSpec("np.dispatcher"),
                 new TransformerSpec("np.flower"),
+                new TransformerSpec("dex.unflatten"),
                 new TransformerSpec("dex.cfg-simplify")));
     }
 }

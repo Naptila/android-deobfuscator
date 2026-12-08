@@ -5,8 +5,10 @@ import java.util.BitSet;
 import java.util.List;
 import me.naptila.deobfuscator.config.TransformerOptions;
 import me.naptila.deobfuscator.core.PassResult;
+import me.naptila.deobfuscator.dex.BlockLayout;
 import me.naptila.deobfuscator.dex.BranchThreading;
 import me.naptila.deobfuscator.dex.CodeGraph;
+import me.naptila.deobfuscator.dex.ConditionalCopies;
 import me.naptila.deobfuscator.dex.ConstantAnalysis;
 import me.naptila.deobfuscator.dex.ConstantBranches;
 import me.naptila.deobfuscator.dex.ConstantEvaluator;
@@ -16,7 +18,15 @@ import me.naptila.deobfuscator.dex.DeadAssignments;
 import me.naptila.deobfuscator.dex.DexPass;
 import me.naptila.deobfuscator.dex.Edits;
 import me.naptila.deobfuscator.dex.ExceptionEdits;
+import me.naptila.deobfuscator.dex.HandlerEntries;
+import me.naptila.deobfuscator.dex.HandlerLiteralRegisters;
 import me.naptila.deobfuscator.dex.MethodContext;
+import me.naptila.deobfuscator.dex.RedundantMoves;
+import me.naptila.deobfuscator.dex.SharedConditionalRegions;
+import me.naptila.deobfuscator.dex.SpecializedTails;
+import me.naptila.deobfuscator.dex.SwitchDefaultEdges;
+import me.naptila.deobfuscator.dex.SwitchDefaults;
+import me.naptila.deobfuscator.dex.SwitchDispatchers;
 import me.naptila.deobfuscator.dex.UnreachableInstructions;
 import me.naptila.deobfuscator.transform.TransformerProvider;
 import org.jf.dexlib2.Opcode;
@@ -24,7 +34,7 @@ import org.jf.dexlib2.builder.instruction.BuilderInstruction10x;
 import org.jf.dexlib2.iface.instruction.Instruction;
 import org.jf.dexlib2.iface.instruction.OneRegisterInstruction;
 
-/** Generic constant-branch/switch folding, jump threading, and dead-code cleanup. */
+/** Generic constant-branch/switch folding, jump threading, dead-code cleanup, and post-unflatten CFG restoration. */
 public final class ControlFlowSimplifyTransformer implements DexPass {
     @Override
     public String id() {
@@ -34,12 +44,47 @@ public final class ControlFlowSimplifyTransformer implements DexPass {
     @Override
     public PassResult run(MethodContext context) {
         int folded = foldConstants(context);
+        boolean flattened = SwitchDispatchers.hasFlatteningEvidence(context.originalGraph());
         int threaded = BranchThreading.threadJumps(context);
         int unreachable = UnreachableInstructions.remove(context);
-        int dead = folded > 0 || unreachable > 0
+        int dead = folded > 0 || unreachable > 0 || flattened
                 ? DeadArrayAllocations.remove(context) + DeadAssignments.remove(context)
                 : 0;
-        return PassResult.changed(folded + threaded + unreachable + dead);
+        int total = folded + threaded + unreachable + dead;
+        if (flattened) {
+            total += cleanupFlattened(context, total);
+        }
+        return PassResult.changed(total);
+    }
+
+    private static int cleanupFlattened(MethodContext context, int priorEdits) {
+        int total = RedundantMoves.run(context);
+        for (int iter = 0; iter < 16; iter++) {
+            int step = BranchThreading.run(context);
+            step += SwitchDefaults.run(context);
+            step += SwitchDefaultEdges.run(context);
+            step += HandlerEntries.run(context);
+            step += SharedConditionalRegions.run(context, true);
+            step += HandlerLiteralRegisters.run(context);
+            step += UnreachableInstructions.remove(context);
+            step += DeadAssignments.remove(context);
+            if (step == 0) break;
+            step += RedundantMoves.run(context);
+            total += step;
+        }
+        if (priorEdits + total == 0) {
+            for (int iter = 0; iter < 16; iter++) {
+                int c = ConditionalCopies.run(context);
+                if (c == 0) break;
+                total += c;
+                total += RedundantMoves.run(context);
+                total += BranchThreading.run(context);
+            }
+        }
+        if (priorEdits + total == 0) total += ConditionalCopies.runLiterals(context);
+        if (priorEdits + total == 0) total += SpecializedTails.run(context);
+        if (priorEdits + total == 0) total += BlockLayout.run(context);
+        return total;
     }
 
     private static int foldConstants(MethodContext context) {

@@ -11,6 +11,7 @@ me.naptila.deobfuscator.transformers.np.NpCleanup$Provider
 me.naptila.deobfuscator.transformers.strings.StringDecryptTransformer$Provider
 me.naptila.deobfuscator.transformers.strings.PureStringDecryptTransformer$Provider
 me.naptila.deobfuscator.transformers.cleanup.ConstantSwitchTransformer$Provider
+me.naptila.deobfuscator.transformers.cleanup.ControlFlowUnflattenTransformer$Provider
 me.naptila.deobfuscator.transformers.cleanup.ControlFlowSimplifyTransformer$Provider
 me.naptila.deobfuscator.transformers.cleanup.ForwardingTrampolineTransformer$Provider
 me.naptila.deobfuscator.transformers.cleanup.UnreachableCodeTransformer$Provider

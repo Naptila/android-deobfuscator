@@ -28,6 +28,21 @@ public final class DeadAssignments {
             for (int i = 0; i < graph.size(); i++) {
                 Instruction instruction = graph.at(i);
                 Opcode op = instruction.getOpcode();
+                if (ConstantEvaluator.isStringHash(instruction)) {
+                    if (constants == null) constants = new ConstantAnalysis(graph);
+                    Constants state = constants.before(i);
+                    int[] args = ConstantEvaluator.arguments(instruction);
+                    if (state != null && args.length == 1 && state.get(args[0]) instanceof String) {
+                        boolean hasResult = i + 1 < graph.size() && graph.at(i + 1).getOpcode() == Opcode.MOVE_RESULT;
+                        boolean unused = !hasResult
+                                || !graph.leaders().contains(i + 1) && live.deadAfter(i + 1, graph.at(i + 1));
+                        if (unused) {
+                            remove.set(i);
+                            if (hasResult) remove.set(i + 1);
+                        }
+                    }
+                    continue;
+                }
                 boolean safeDivRem = false;
                 if (!nonThrowing && isIntDivRem(op)) {
                     if (constants == null) constants = new ConstantAnalysis(graph);
