@@ -900,6 +900,142 @@ public class StringFogXorTest {
         assertEquals(2, staticInvokeCount(badOut));
     }
 
+    @Test public void evalLongSeedStringArrayChunkDecryptorHandlesPostR8TablesAndRejectsMutableArrays() {
+        // Synthetic LSParanoid-style decryptor:
+        //   static final String[] chunks = new String[2]; (initialized via new-array -> sput-object -> aput-object)
+        //   getString(long id): unpacks chunk index/offset/len from 64-bit long using ushr-long/and-long/xor-long,
+        //   reads chunks[chunk].charAt(pos) XORed with PRNG mask into char[], returns new String(char[]).
+        String holder = "Lo/Chunks;";
+        var chunksField = new ImmutableFieldReference(holder, "a", "[Ljava/lang/String;");
+        var decodeRef = new ImmutableMethodReference(holder, "a", List.of("J"), "Ljava/lang/String;");
+
+        String plain = "Hi🚀"; // 4 UTF-16 chars (includes surrogate pair) split across 2 chunks of 2
+        int mask = 0x55AA;
+        StringBuilder c0 = new StringBuilder();
+        StringBuilder c1 = new StringBuilder();
+        // Split across 2 chunks (chunkSize = 2) to exercise multi-chunk div/rem indexing.
+        for (int i = 0; i < plain.length(); i++) {
+            char enc = (char) (plain.charAt(i) ^ (mask + i));
+            if (i < 2) c0.append(enc); else c1.append(enc);
+        }
+
+        // <clinit> also contains an impure call so ensureClinit aborts and immutableStaticArray fallback is exercised
+        // on a post-R8 PUBLIC STATIC FINAL String[] table.
+        var cl = new MethodImplementationBuilder(3);
+        cl.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 0, 0, 0, 0, 0, 0,
+                new ImmutableMethodReference("Ljava/lang/System;", "gc", List.of(), "V")));
+        Fixtures.integer(cl, 0, 2);
+        cl.addInstruction(new BuilderInstruction22c(Opcode.NEW_ARRAY, 0, 0, new ImmutableTypeReference("[Ljava/lang/String;")));
+        cl.addInstruction(new BuilderInstruction21c(Opcode.SPUT_OBJECT, 0, chunksField));
+        Fixtures.integer(cl, 1, 0);
+        Fixtures.string(cl, 2, c0.toString());
+        cl.addInstruction(new BuilderInstruction23x(Opcode.APUT_OBJECT, 2, 0, 1));
+        Fixtures.integer(cl, 1, 1);
+        Fixtures.string(cl, 2, c1.toString());
+        cl.addInstruction(new BuilderInstruction23x(Opcode.APUT_OBJECT, 2, 0, 1));
+        cl.addInstruction(new BuilderInstruction10x(Opcode.RETURN_VOID));
+        Method clinit = new ImmutableMethod(holder, "<clinit>", List.of(), "V",
+                AccessFlags.STATIC.getValue() | AccessFlags.CONSTRUCTOR.getValue(), Set.of(), Set.of(),
+                cl.getMethodImplementation());
+
+        // decode(long seed): len = (int)(seed & 0xffffL), key = (int)((seed >>> 32) & 0xffffL)
+        // regs: locals v0..v9, param p0=(v10, v11)
+        var db = new MethodImplementationBuilder(12);
+        db.addInstruction(new BuilderInstruction21c(Opcode.SGET_OBJECT, 0, chunksField));
+        db.addInstruction(new BuilderInstruction31i(Opcode.CONST, 1, 0xffff));
+        db.addInstruction(new BuilderInstruction12x(Opcode.INT_TO_LONG, 2, 1)); // (v2, v3) = 0xffffL
+        db.addInstruction(new BuilderInstruction23x(Opcode.AND_LONG, 4, 10, 2)); // (v4, v5) = seed & 0xffffL
+        db.addInstruction(new BuilderInstruction12x(Opcode.LONG_TO_INT, 4, 4)); // v4 = len
+        db.addInstruction(new BuilderInstruction22c(Opcode.NEW_ARRAY, 5, 4, new ImmutableTypeReference("[C"))); // v5 = char[len]
+        Fixtures.integer(db, 6, 32);
+        db.addInstruction(new BuilderInstruction23x(Opcode.USHR_LONG, 6, 10, 6)); // (v6, v7) = seed >>> 32
+        db.addInstruction(new BuilderInstruction12x(Opcode.AND_LONG_2ADDR, 6, 2));
+        db.addInstruction(new BuilderInstruction12x(Opcode.LONG_TO_INT, 6, 6)); // v6 = key
+        Fixtures.integer(db, 7, 0); // i = 0
+        db.addLabel("loop");
+        db.addInstruction(new BuilderInstruction22t(Opcode.IF_GE, 7, 4, db.getLabel("done")));
+        db.addInstruction(new BuilderInstruction22b(Opcode.DIV_INT_LIT8, 8, 7, 2)); // chunkIdx = i / 2
+        db.addInstruction(new BuilderInstruction23x(Opcode.AGET_OBJECT, 8, 0, 8)); // String chunk = chunks[chunkIdx]
+        db.addInstruction(new BuilderInstruction22b(Opcode.REM_INT_LIT8, 9, 7, 2)); // charIdx = i % 2
+        db.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_VIRTUAL, 2, 8, 9, 0, 0, 0,
+                new ImmutableMethodReference("Ljava/lang/String;", "charAt", List.of("I"), "C")));
+        db.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT, 8));
+        db.addInstruction(new BuilderInstruction23x(Opcode.ADD_INT, 9, 6, 7)); // key + i
+        db.addInstruction(new BuilderInstruction12x(Opcode.XOR_INT_2ADDR, 8, 9));
+        db.addInstruction(new BuilderInstruction12x(Opcode.INT_TO_CHAR, 8, 8));
+        db.addInstruction(new BuilderInstruction23x(Opcode.APUT_CHAR, 8, 5, 7));
+        db.addInstruction(new BuilderInstruction22b(Opcode.ADD_INT_LIT8, 7, 7, 1));
+        Fixtures.go(db, "loop");
+        db.addLabel("done");
+        db.addInstruction(new BuilderInstruction21c(Opcode.NEW_INSTANCE, 8, new ImmutableTypeReference("Ljava/lang/String;")));
+        db.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_DIRECT, 2, 8, 5, 0, 0, 0,
+                new ImmutableMethodReference("Ljava/lang/String;", "<init>", List.of("[C"), "V")));
+        db.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 8));
+        Method decode = proxyMethod(holder, "a", List.of("J"), "Ljava/lang/String;", db.getMethodImplementation());
+
+        long packedSeed = (((long) mask) << 32) | (plain.length() & 0xffffL);
+        var cb = new MethodImplementationBuilder(3);
+        cb.addInstruction(new BuilderInstruction51l(Opcode.CONST_WIDE, 0, packedSeed));
+        cb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 2, 0, 1, 0, 0, 0, decodeRef));
+        cb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 2));
+        cb.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 2));
+        Method caller = proxyMethod("Lo/App;", "run", List.of(), "Ljava/lang/String;", cb.getMethodImplementation());
+
+        Field fieldDef = new ImmutableField(holder, "a", "[Ljava/lang/String;",
+                AccessFlags.PUBLIC.getValue() | AccessFlags.STATIC.getValue() | AccessFlags.FINAL.getValue(),
+                null, Set.of(), Set.of());
+        ClassDef holderCls = new ImmutableClassDef(holder, AccessFlags.PUBLIC.getValue(), "Ljava/lang/Object;",
+                List.of(), null, Set.of(), List.of(fieldDef), List.of(clinit, decode));
+        DexFile dex = new ImmutableDexFile(Opcodes.forApi(28), List.of(holderCls, proxyClass("Lo/App;", List.of(caller))));
+
+        // Because holder's <clinit> is impure, ensureClinit aborts on evalString (call site preserved if <clinit> impure)
+        // — wait: ensureClinit on caller -> decode triggers ensureClinit(holder), so let's also test pure <clinit> directly!
+        // First verify immutableStaticArray reads the post-R8 public static final String[] even when <clinit> is impure:
+        var interp = new PureDexInterpreter(new DexContext(dex));
+        var extracted = interp.staticFieldValue(chunksField);
+        assertTrue("Post-R8 public static final String[] should be extracted", extracted.isPresent());
+        assertArrayEquals(new String[] {c0.toString(), c1.toString()}, (String[]) extracted.get());
+
+        // Now verify full end-to-end strings.eval decryption when <clinit> is pure:
+        var pureCl = new MethodImplementationBuilder(3);
+        Fixtures.integer(pureCl, 0, 2);
+        pureCl.addInstruction(new BuilderInstruction22c(Opcode.NEW_ARRAY, 0, 0, new ImmutableTypeReference("[Ljava/lang/String;")));
+        pureCl.addInstruction(new BuilderInstruction21c(Opcode.SPUT_OBJECT, 0, chunksField));
+        Fixtures.integer(pureCl, 1, 0);
+        Fixtures.string(pureCl, 2, c0.toString());
+        pureCl.addInstruction(new BuilderInstruction23x(Opcode.APUT_OBJECT, 2, 0, 1));
+        Fixtures.integer(pureCl, 1, 1);
+        Fixtures.string(pureCl, 2, c1.toString());
+        pureCl.addInstruction(new BuilderInstruction23x(Opcode.APUT_OBJECT, 2, 0, 1));
+        pureCl.addInstruction(new BuilderInstruction10x(Opcode.RETURN_VOID));
+        Method pureClinit = new ImmutableMethod(holder, "<clinit>", List.of(), "V",
+                AccessFlags.STATIC.getValue() | AccessFlags.CONSTRUCTOR.getValue(), Set.of(), Set.of(),
+                pureCl.getMethodImplementation());
+        ClassDef pureHolderCls = new ImmutableClassDef(holder, AccessFlags.PUBLIC.getValue(), "Ljava/lang/Object;",
+                List.of(), null, Set.of(), List.of(fieldDef), List.of(pureClinit, decode));
+        DexFile pureDex = new ImmutableDexFile(Opcodes.forApi(28), List.of(pureHolderCls, proxyClass("Lo/App;", List.of(caller))));
+
+        var res = new DexEngine(List.of(new PureStringDecryptTransformer(true)), 5).transform(pureDex);
+        assertEquals(0, res.failedMethods());
+        Method appOut = new DexContext(res.dex()).methods().get(Signatures.of(caller));
+        assertEquals(List.of(plain), constStrings(appOut));
+        assertEquals(0, staticInvokeCount(appOut));
+        assertEquals(0, new DexEngine(List.of(new PureStringDecryptTransformer(true)), 5).transform(res.dex()).changedMethods());
+
+        // Counterexample: if another method mutates chunks via aput-object, immutableStaticArray must reject it.
+        var mut = new MethodImplementationBuilder(3);
+        mut.addInstruction(new BuilderInstruction21c(Opcode.SGET_OBJECT, 0, chunksField));
+        Fixtures.integer(mut, 1, 0);
+        Fixtures.string(mut, 2, "mutated");
+        mut.addInstruction(new BuilderInstruction23x(Opcode.APUT_OBJECT, 2, 0, 1));
+        mut.addInstruction(new BuilderInstruction10x(Opcode.RETURN_VOID));
+        Method mutator = proxyMethod("Lo/Mut;", "corrupt", List.of(), "V", mut.getMethodImplementation());
+        DexFile mutDex = new ImmutableDexFile(Opcodes.forApi(28),
+                List.of(holderCls, proxyClass("Lo/Mut;", List.of(mutator))));
+        assertTrue("Mutable static String[] must be rejected by immutableStaticArray",
+                new PureDexInterpreter(new DexContext(mutDex)).staticFieldValue(chunksField).isEmpty());
+    }
+
     private static Method evalCaller(String name, MethodReference target, byte[] data, byte[] key, boolean keepArgLive) {
         var b = new MethodImplementationBuilder(5);
         Fixtures.integer(b, 0, data.length);

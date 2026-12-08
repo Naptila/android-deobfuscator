@@ -115,22 +115,26 @@ public final class PureStringDecryptTransformer implements DexPass {
                     && insn instanceof ReferenceInstruction ref
                     && ref.getReference() instanceof MethodReference m) {
                 Method target = candidates.get(Signatures.of(m));
-                if (target != null && state != null
-                        && i + 1 < graph.size()
-                        && graph.at(i + 1).getOpcode() == Opcode.MOVE_RESULT_OBJECT
-                        && !graph.leaders().contains(i + 1)) {
-                    int[] argRegs = ConstantEvaluator.arguments(insn);
-                    List<? extends CharSequence> paramTypes = target.getParameterTypes();
-                    Object[] argValues = resolveArguments(paramTypes, argRegs, state, arrays);
-                    if (argValues != null) {
-                        Optional<PureDexInterpreter.EvalResult> eval = interpreter.evalString(target, argValues);
-                        if (eval.isPresent() && eval.get().decodingPrimitive()) {
-                            PureDexInterpreter.EvalResult res = eval.get();
-                            int destReg = ((OneRegisterInstruction) graph.at(i + 1)).getRegisterA();
-                            edits.add(new Edits.Edit(i + 1, false, List.of(Edits.constant(destReg, res.value()))));
-                            decrypted++;
-                            if (removeDecryptedCalls && canRemoveCall(i, paramTypes, argRegs, arrays, res, live)) {
-                                remove.set(i);
+                if (target != null && state != null) {
+                    boolean hasResult = i + 1 < graph.size()
+                            && graph.at(i + 1).getOpcode() == Opcode.MOVE_RESULT_OBJECT
+                            && !graph.leaders().contains(i + 1);
+                    if (hasResult || (removeDecryptedCalls && graph.protection(i).isEmpty())) {
+                        int[] argRegs = ConstantEvaluator.arguments(insn);
+                        List<? extends CharSequence> paramTypes = target.getParameterTypes();
+                        Object[] argValues = resolveArguments(paramTypes, argRegs, state, arrays);
+                        if (argValues != null) {
+                            Optional<PureDexInterpreter.EvalResult> eval = interpreter.evalString(target, argValues);
+                            if (eval.isPresent() && eval.get().decodingPrimitive()) {
+                                PureDexInterpreter.EvalResult res = eval.get();
+                                if (hasResult) {
+                                    int destReg = ((OneRegisterInstruction) graph.at(i + 1)).getRegisterA();
+                                    edits.add(new Edits.Edit(i + 1, false, List.of(Edits.constant(destReg, res.value()))));
+                                    decrypted++;
+                                }
+                                if (removeDecryptedCalls && canRemoveCall(i, paramTypes, argRegs, arrays, res, live)) {
+                                    remove.set(i);
+                                }
                             }
                         }
                     }
@@ -140,7 +144,7 @@ public final class PureStringDecryptTransformer implements DexPass {
             updateTrackedArrays(graph, i, insn, state, arrays, remove.get(i));
         }
 
-        if (edits.isEmpty()) return PassResult.unchanged();
+        if (edits.isEmpty() && remove.isEmpty()) return PassResult.unchanged();
         Edits.applyAndRemove(context, edits, remove);
         int cleanup = remove.cardinality();
         if (cleanup > 0) {
@@ -172,6 +176,10 @@ public final class PureStringDecryptTransformer implements DexPass {
             } else if (pt.equals("I") || pt.equals("S") || pt.equals("B") || pt.equals("C") || pt.equals("Z")) {
                 Object v = state.get(reg);
                 if (!(v instanceof Integer)) return null;
+                values[p] = v;
+            } else if (pt.equals("J")) {
+                Object v = state.get(reg);
+                if (!(v instanceof Long)) return null;
                 values[p] = v;
             } else {
                 return null;
@@ -241,6 +249,20 @@ public final class PureStringDecryptTransformer implements DexPass {
                     invalidateAllAliases(arrays, ta);
                 }
             }
+            case APUT_OBJECT -> {
+                var t = (ThreeRegisterInstruction) insn;
+                TrackedArray ta = arrays.get(t.getRegisterB());
+                if (ta != null) {
+                    if (!ta.escaped && ta.value instanceof String[] strArr && state != null
+                            && state.get(t.getRegisterC()) instanceof Integer idx
+                            && idx >= 0 && idx < strArr.length
+                            && state.get(t.getRegisterA()) instanceof String val) {
+                        strArr[idx] = val;
+                    } else {
+                        invalidateAllAliases(arrays, ta);
+                    }
+                }
+            }
             case MOVE_OBJECT, MOVE_OBJECT_FROM16, MOVE_OBJECT_16 -> {
                 var t = (TwoRegisterInstruction) insn;
                 TrackedArray src = arrays.get(t.getRegisterB());
@@ -291,7 +313,7 @@ public final class PureStringDecryptTransformer implements DexPass {
         for (CharSequence p : params) {
             String pt = p.toString();
             boolean supported = switch (pt) {
-                case "Ljava/lang/String;", "[B", "[C", "[S", "[I", "[Z", "I", "S", "B", "C", "Z" -> true;
+                case "Ljava/lang/String;", "[Ljava/lang/String;", "[B", "[C", "[S", "[I", "[Z", "I", "J", "S", "B", "C", "Z" -> true;
                 default -> false;
             };
             if (!supported) return false;
@@ -306,6 +328,7 @@ public final class PureStringDecryptTransformer implements DexPass {
             case "[S" -> new short[len];
             case "[I" -> new int[len];
             case "[Z" -> new boolean[len];
+            case "[Ljava/lang/String;" -> new String[len];
             default -> null;
         };
     }
