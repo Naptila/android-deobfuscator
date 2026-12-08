@@ -34,7 +34,7 @@ Path and CLI precedence rules:
 
 ## Transformer Options
 
-All boolean options default to `false` except `inlineProtected`, which defaults to `true`. All list options default to `[]`.
+All boolean options default to `false` except `inlineProtected` and `strings.eval`'s `removeDecryptedCalls`, which default to `true`. All list options default to `[]`.
 
 | Transformer | Option | Type | Default | Description |
 | --- | --- | --- | --- | --- |
@@ -49,11 +49,13 @@ All boolean options default to `false` except `inlineProtected`, which defaults 
 | | `assumeImmutableTables` | List of signatures | `[]` | Exact `short[]` field signatures (`Lpkg/Cls;->f:[S`) treated as immutable when no writes exist in DEX |
 | | `removeProtectedStringCalls` | Boolean | `false` | Remove unused verified decryptor calls and helper reads inside `try` blocks |
 | `np.instructions` | `restoreFloatingPoint` | Boolean | `false` | Algebraically simplify expanded `float`/`double` negations and addition/subtraction chains |
+| `dex.inline-trampolines` | `assumeClosedWorld` | Boolean | `false` | Remove unreferenced public static forwarding trampolines during finalization |
 | `strings.decrypt` | `xorMethods` | List of signatures | `[]` | Exact `(Ljava/lang/String;I)Ljava/lang/String;` UTF-16 `char` XOR decryptors |
 | | `stringFogXorMethods` | List of signatures | `[]` | Exact `(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;` Base64 + repeating byte-XOR UTF-8 decryptors |
 | | `removeDecryptedCalls` | Boolean | `false` | Remove decoded calls once purity and class-initialization conditions hold |
+| `strings.eval` | `removeDecryptedCalls` | Boolean | `true` | Remove evaluated calls when purity, pure `<clinit>`, and dead mutated-argument checks pass |
 
-`np.numbers`, `np.opaque-predicates`, `np.dispatcher`, and `np.flower` take no options.
+`np.numbers`, `np.opaque-predicates`, `np.dispatcher`, `np.flower`, and `dex.cfg-simplify` take no options.
 
 ### Legacy Explicit Cleanup IDs
 
@@ -113,7 +115,7 @@ Selecting any NP transformer automatically appends shared cleanup once (`dex.con
 ### Numbers, Instructions, and Control Flow
 
 - **`np.numbers` and `np.instructions`**: Fold proven 32-bit integer expressions, 64-bit `xor-long` constants, bitwise identities such as `(~x & k) | (x & ~k)` -> `x ^ k` and `(~x) & x` -> `0`, and additive offset/negation cancellations across single-entry `goto` chains while preserving 32/64-bit modular overflow. Constructor `new-instance` and `this` register aliases are normalized so decompilers do not see uninitialized SSA merges.
-- **Floating-point opt-in (`restoreFloatingPoint`)**: Simplifies `0.0 - x`, nested `float`/`double` additions/subtractions, and canceling constants within a basic block. Keep this `false` when exact IEEE 754 behavior matters: algebraic reassociation can alter rounding, `-0.0`, `NaN`, and infinity results (for example, `0.8200000000000006` becoming `0.82` in `Batch2IntegrationTest`).
+- **Floating-point opt-in (`restoreFloatingPoint`)**: Simplifies `0.0 - x`, nested `float`/`double` additions/subtractions, and canceling constants within a basic block. Keep this `false` when exact IEEE 754 behavior matters: algebraic reassociation can alter rounding, `-0.0`, `NaN`, and infinity results.
 - **`np.opaque-predicates`, `np.dispatcher`, and `np.flower`**: Fold verified string-hash and static `GuardInt` conditions; recover flattened `switch` dispatchers (including bounded selector-preserving copy loops and shared predecessor state updates); and collapse junk-code XOR/hash `switch` blocks and D8 equality comparison chains (up to 128 instructions per chain) while preserving live state assignments and exception handlers.
 - **Automatic per-round cleanup**: Eliminates dead assignments and redundant/round-trip moves; prunes unused verified hash calls and initialized/harmless `GuardInt` reads; splits shared boolean, null-check, array-init, and constant-specialized terminal blocks (within size and `try`-free bounds); restores trailing single-entry conditionals and `switch` default edges; delays single-branch moves/constants; and reorders basic blocks in reverse postorder when NP evidence is present.
 
@@ -132,6 +134,12 @@ Selecting any NP transformer automatically appends shared cleanup once (`dex.con
 - **Supported models**: `xorMethods` decodes `(String, int) -> String` methods that XOR each UTF-16 `char` with the integer key. `stringFogXorMethods` decodes `(String, String) -> String` methods that Base64-decode both arguments, XOR bytes cyclically, and decode UTF-8. Only methods confirmed to implement these exact algorithms should be listed.
 - **Forwarding and branch joins**: Evaluates static string-forwarding wrappers (up to 8 call levels, 512 instructions per method, and 4,096 steps) including `Object` casts and verified NP integer guards. When incoming edges at a join pass different constant ciphertexts/keys to the same call (up to 8 edges and 32 shared instructions under identical `try` protection), plaintext is materialized on each incoming edge via a scratch register (`branch string results restored`).
 - **Call removal (`removeDecryptedCalls`)**: By default (`false`), `strings.decrypt` replaces `move-result-object` with `const-string` and keeps the original call. Setting `removeDecryptedCalls: true` removes decoded calls (and verified pure forwarding proxies) once class initialization is satisfied: either a prior valid call already completed on every incoming path, or static dependency inspection (up to 64 methods / 8,192 instructions) proves all reachable `<clinit>` methods only allocate private final primitive arrays or stateless objects.
+
+## Generic Deobfuscation Passes
+
+- **Pure string evaluation (`strings.eval`)**: Evaluates eligible DEX-defined static `String`-returning helpers in a bounded pure Dalvik micro-interpreter (`PureDexInterpreter`) without executing untrusted I/O, reflection, or non-`<clinit>` static writes. A call is restored only when execution uses a string-decoding primitive (such as `new String(byte[]/char[])`, `Base64.decode`, `Cipher.doFinal`, or `MessageDigest.digest`) and all touched `<clinit>` methods are proven pure. When `removeDecryptedCalls: true` (default), the call is removed whenever any in-place-mutated array argument is a fresh, non-escaping local array that is dead after the call, followed by dead primitive-array allocation (`new-array` / `fill-array-data` / in-bounds `aput-*`) and dead-assignment elimination.
+- **Forwarding trampoline inlining (`dex.inline-trampolines`)**: Recognizes pure static 1-call forwarding trampolines (including trampolines wrapped in trivial constant branches or `goto` bounces), inlines direct/virtual/interface/static targets when `<clinit>` order and member visibility are preserved, and deletes unreferenced inlined private trampolines (plus public trampolines when `assumeClosedWorld: true` and no live dynamic lookup can target them).
+- **Control-flow simplification (`dex.cfg-simplify`)**: Folds proven constant conditional branches and switches, threads redundant `goto` chains, prunes unreachable blocks and payloads, and removes dead pure assignments (including integer `div`/`rem` with proven non-zero constant divisors) and dead non-escaping primitive arrays.
 
 ## Multi-DEX APKs and JSON Reports
 

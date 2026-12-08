@@ -28,15 +28,18 @@ On Windows, use `gradlew.bat` and `build\install\deobfuscator\bin\deobfuscator.b
 | `np.numbers` | Yes | Recover proven 32-bit integer constants and 64-bit XOR constants |
 | `np.instructions` | Yes | Fold expanded `int`/`long` bitwise and arithmetic sequences, normalize constructor aliases, and optionally simplify `float`/`double` expressions |
 | `np.strings` | Yes | Recognize `short[]` XOR string decryptors by bytecode shape, inline plaintext, and collect dead string tables |
+| `dex.inline-trampolines` | Yes | Inline pure static forwarding trampolines (e.g., Obfuscapk `CallIndirection`) and prune unreferenced inlined definitions |
 | `strings.decrypt` | Yes | Evaluate configured UTF-16 XOR (`xorMethods`) and StringFog (`stringFogXorMethods`) decryptor signatures |
+| `strings.eval` | Yes | Evaluate pure static string decryptors (e.g., StringFog v4/v5, Obfuscapk AES/Base64/XOR) in a bounded Dalvik micro-interpreter and eliminate dead local arrays |
 | `np.opaque-predicates` | Yes | Fold verified string-hash and `GuardInt` predicates and eliminate dead branches |
 | `np.dispatcher` | Yes | Unflatten `switch` state-machine dispatchers and shared integer state updates |
-| `np.flower` | Yes | Recover junk-code XOR/hash `switch` dispatchers and D8-lowered equality comparison chains |
+| `np.flower` | Yes | Recover junk-code XOR/hash `switch` dispatchers and equality comparison chains |
+| `dex.cfg-simplify` | Yes | Fold proven constant branches/switches, thread redundant `goto` chains, and prune unreachable/dead code |
 | `np.reflection` | No | Replace NP reflection-cache dispatchers using `classpath` metadata and explicit runtime assumptions |
 
-When `transformers` is omitted, the default pipeline runs the eight enabled transformers above in table order. In each method, shared cleanup (`dex.constant-switch`, `dex.unreachable`, `np.cleanup`) runs after the selected features and repeats until reaching a fixed point or `maxRounds` (default `20`). Cross-method finalization then runs in four ordered phases: adapter linking, member/string rewrites, proxy-definition cleanup, and string-table collection.
+When `transformers` is omitted, the default pipeline runs the eleven enabled transformers above in table order. In each method, shared cleanup (`dex.constant-switch`, `dex.unreachable`, `np.cleanup`) runs after the selected features and repeats until reaching a fixed point or `maxRounds` (default `20`). Cross-method finalization then runs in four ordered phases: adapter linking, member/string rewrites, definition cleanup, and string-table collection.
 
-Helper classes and methods are matched by bytecode semantics and structure rather than random identifiers. Validated inputs include NP Manager 3.1.54+ obfuscation templates, combined multi-pass samples, D8 comparison-chain lowering, and layered NP + StringFog encryption. Unrecognized or insufficiently proven code paths are left intact and recorded in the JSON report. NP resource-ID encryption is not implemented.
+Helper classes and methods are matched by bytecode semantics and structure rather than random identifiers. Validated inputs include NP Manager 3.1.54+ / 3.5.x obfuscation presets, Obfuscapk (`ConstStringEncryption`, `ArithmeticBranch`, `Goto`, `CallIndirection`), StringFog (byte-array and Base64 XOR), and combined multi-pass samples. Unrecognized or insufficiently proven code paths are left intact and recorded in the JSON report. NP resource-ID encryption is not implemented.
 
 ## CLI and Configuration
 
@@ -82,4 +85,4 @@ Transformers register via `META-INF/services/me.naptila.deobfuscator.transform.T
 ./gradlew clean test installDist distZip
 ```
 
-The JUnit 4 suite validates transformations against frozen DEX fixtures in `src/test/resources` and synthetic counterexamples covering exception handlers, class initialization order, wide register pairs, array/field escapes, DEX serialization round trips, and idempotence. Local sample APKs and scratch outputs belong in git-ignored `tmp/`.
+The JUnit 4 suite validates transformations with fast, self-contained in-memory `dexlib2` instruction builders and counterexamples covering exception handlers, class initialization order, wide register pairs, array/field escapes, DEX serialization round trips, and idempotence. Local binary benchmark corpora and scratch outputs belong in git-ignored `.bench/` and `tmp/`.

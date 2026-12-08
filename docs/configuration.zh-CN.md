@@ -34,7 +34,7 @@ transformers:
 
 ## 规则参数一览
 
-除 `inlineProtected` 默认为 `true` 外，所有布尔参数均默认为 `false`，所有列表参数均默认为空列表 `[]`。
+除 `inlineProtected` 与 `strings.eval` 的 `removeDecryptedCalls` 默认为 `true` 外，所有布尔参数均默认为 `false`，所有列表参数均默认为空列表 `[]`。
 
 | 规则 ID | 参数键 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -49,11 +49,13 @@ transformers:
 | | `assumeImmutableTables` | 签名列表 | `[]` | 确认运行时不会被修改的精确 `short[]` 字段签名（`Lpkg/Cls;->f:[S`） |
 | | `removeProtectedStringCalls` | 布尔值 | `false` | 允许删除 `try` 块内结果未被使用且已通过验证的解密调用与辅助读取 |
 | `np.instructions` | `restoreFloatingPoint` | 布尔值 | `false` | 按代数恒等式化简展开的 `float`/`double` 取负与加减运算链 |
+| `dex.inline-trampolines` | `assumeClosedWorld` | 布尔值 | `false` | 允许在收尾阶段删除已完成内联且无剩余引用的公开静态转发跳板方法 |
 | `strings.decrypt` | `xorMethods` | 签名列表 | `[]` | 精确的 `(Ljava/lang/String;I)Ljava/lang/String;` UTF-16 `char` XOR 解密方法签名 |
 | | `stringFogXorMethods` | 签名列表 | `[]` | 精确的 `(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;` Base64 + 循环字节 XOR 解密方法签名 |
 | | `removeDecryptedCalls` | 布尔值 | `false` | 在满足无副作用与类初始化条件时删除已解密的原方法调用 |
+| `strings.eval` | `removeDecryptedCalls` | 布尔值 | `true` | 在证明求值纯净、`<clinit>` 无副作用且被原地修改的数组参数在调用后已死时删除原调用 |
 
-`np.numbers`、`np.opaque-predicates`、`np.dispatcher` 与 `np.flower` 不接受任何参数。
+`np.numbers`、`np.opaque-predicates`、`np.dispatcher`、`np.flower` 与 `dex.cfg-simplify` 不接受任何参数。
 
 ### 兼容的显式清理规则 ID
 
@@ -113,7 +115,7 @@ transformers:
 ### 数字常量、指令展开与控制流恢复
 
 - **`np.numbers` 与 `np.instructions`**：还原可证明的 32 位整数常量与 64 位 `xor-long` 常量；在严格保持 32/64 位模溢出语义的前提下化简 `(~x & k) | (x & ~k)` → `x ^ k`、`(~x) & x` → `0` 等位运算展开，以及跨单入口 `goto` 链的加减偏移与成对取负抵消；规范化构造器内的 `new-instance` 与 `this` 别名拷贝，避免反编译器产生未初始化的 SSA 合并引用。
-- **浮点代数化简（`restoreFloatingPoint`）**：化简同一基本块内的 `0.0 - x`、嵌套 `float`/`double` 加减与常量抵消。由于代数重结合可能改变 IEEE 754 舍入误差、正负零、`NaN` 与无穷大结果（例如 `Batch2IntegrationTest` 中 `0.8200000000000006` 变为 `0.82`），对浮点逐位结果敏感的应用请保持默认 `false`。
+- **浮点代数化简（`restoreFloatingPoint`）**：化简同一基本块内的 `0.0 - x`、嵌套 `float`/`double` 加减与常量抵消。由于代数重结合可能改变 IEEE 754 舍入误差、正负零、`NaN` 与无穷大结果，对浮点逐位结果敏感的应用请保持默认 `false`。
 - **`np.opaque-predicates`、`np.dispatcher` 与 `np.flower`**：折叠已验证的字符串哈希与 `GuardInt` 条件；还原控制流平坦化的 `switch` 分发路径（支持不改变 selector 的有界常量/搬运回边以及前驱共享的整数状态更新）；消解花指令的 XOR/哈希 `switch` 块与 D8 降级生成的等值比较链（单链最多跟踪 128 条指令），完整保留沿途存活赋值与异常保护范围。
 - **每轮公共清理**：自动清除死赋值与往返冗余 `move`；在满足类初始化证明时清理无用的哈希调用与 `GuardInt` 字段读取；在体积与无 `try` 约束下拆分共享布尔块、空值检查前缀、数组初始化前缀及局部常量特化尾部；复位方法尾部的单入口条件跳转与 `switch` 默认边；将仅单侧分支存活的寄存器拷贝或 32 位整数常量下推至对应分支；并对存在直接 NP 混淆证据的方法按逆后序重排基本块。
 
@@ -132,6 +134,12 @@ transformers:
 - **支持的算法模型**：`xorMethods` 对应 `(String, int) -> String` 的 UTF-16 `char` 逐字符异或；`stringFogXorMethods` 对应 `(String, String) -> String` 的 Base64 解码 + 循环字节异或 + UTF-8 解码。配置前必须人工核实目标方法确实实现上述算法。
 - **静态转发与分支合流**：自动追踪能到达已配置解密签名的公开静态转发链（单个方法最多 512 条指令、最多 8 层调用、单次求值 4096 步），支持 `Object` 参数强转与已验证的 NP 整数守卫。当分支合流点（最多 8 条入边、32 条公共前缀指令且异常保护一致）各入边的密文或密钥各不相同但均可独立解密时，会借助临时寄存器在各入边分别写入对应明文（报告记为 `branch string results restored`）。
 - **删除原调用（`removeDecryptedCalls`）**：默认（`false`）仅将 `move-result-object` 替换为 `const-string` 并保留原调用。设为 `true` 后，若所有入边此前均已成功执行过同一叶子解密器，或静态依赖闭包检查（最多 64 个方法、8192 条指令）证明相关类的 `<clinit>` 仅初始化私有 `final` 基本类型常量表或无状态空构造对象，则会一并删除原解密调用与纯转发代理调用。
+
+## 通用反混淆规则
+
+- **通用静态字符串求值（`strings.eval`）**：在有界纯净 Dalvik 微解释器（`PureDexInterpreter`）中执行 DEX 内定义的静态字符串辅助方法，严禁 I/O、反射与 `<clinit>` 之外的静态字段写入。仅当求值路径实际执行了字符串解码原语（如 `new String(byte[]/char[])`、`Base64.decode`、`Cipher.doFinal`、`MessageDigest.digest`）且涉及的所有 `<clinit>` 均纯净时才恢复明文。默认开启 `removeDecryptedCalls: true`，在所有被原地修改的数组实参均为调用后即死的非逃逸本地数组时删除原调用，并级联清理死基本类型数组分配（`new-array`、`fill-array-data` 与边界内 `aput-*`）及死赋值。
+- **转发跳板内联（`dex.inline-trampolines`）**：识别纯静态单调用转发跳板（包含被常量分支或冗余 `goto` 包装的跳板），在保持 `<clinit>` 初始化顺序与成员可见性的前提下内联 `static`/`virtual`/`direct`/`interface` 目标调用，并在收尾阶段清理无剩余引用的已内联私有跳板（开启 `assumeClosedWorld: true` 且无活跃动态反射查询可命中时同步清理公开跳板）。
+- **通用控制流化简（`dex.cfg-simplify`）**：折叠已证明的常量条件分支与常量 `switch`，合并冗余 `goto` 链，移除不可达代码块与无引用数据载荷，并清理死纯赋值（含除数已证明为非零常量的整数除法/取余）及死非逃逸基本类型数组。
 
 ## 多 DEX APK 处理与 JSON 报告
 

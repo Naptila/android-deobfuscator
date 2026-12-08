@@ -29,6 +29,10 @@ transformers:
       assumeImmutableTables: []
       # Opt-in removal of unused verified decryptor calls/reads inside try blocks.
       removeProtectedStringCalls: false
+  - id: dex.inline-trampolines
+    options:
+      # Remove unreferenced public static forwarding trampolines after inlining.
+      assumeClosedWorld: false
   - id: strings.decrypt
     options:
       # Enable only when configured decryptors have no per-call business side effects.
@@ -39,9 +43,14 @@ transformers:
       stringFogXorMethods: []
       # stringFogXorMethods:
       #   - 'Lexample/Fog;->decrypt(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;'
+  - id: strings.eval
+    options:
+      # Remove evaluated calls when purity, pure <clinit>, and dead-arg checks pass.
+      removeDecryptedCalls: true
   - np.opaque-predicates
   - np.dispatcher
   - np.flower
+  - dex.cfg-simplify
   # Optional NP reflection-cache recovery (requires classpath metadata and runtime assumptions):
   # - id: np.reflection
   #   options:
