@@ -1,11 +1,21 @@
 package me.naptila.deobfuscator;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+import me.naptila.deobfuscator.app.DeobfuscationRunner;
+import me.naptila.deobfuscator.app.Deobfuscator;
+import me.naptila.deobfuscator.config.RunConfiguration;
 import me.naptila.deobfuscator.config.TransformerOptions;
+import me.naptila.deobfuscator.config.TransformerSpec;
 import me.naptila.deobfuscator.dex.*;
+import me.naptila.deobfuscator.io.ApkArchive;
 import me.naptila.deobfuscator.io.DexFiles;
+import me.naptila.deobfuscator.transform.TransformerRegistry;
 import me.naptila.deobfuscator.strings.StringFogXorDecoder;
 import me.naptila.deobfuscator.strings.StringDecoder;
 import me.naptila.deobfuscator.transformers.strings.PureStringDecryptTransformer;
@@ -1195,6 +1205,156 @@ public class StringFogXorTest {
                 List.of(plain, "fallback"), constStrings(bizCtx.methods().get(Signatures.of(businessMethod))));
         assertFalse("Real decryptor should still be pruned once all its calls are restored",
                 bizCtx.methods().containsKey(Signatures.of(pubDecode)));
+    }
+
+    @Test public void multidexClosedWorldFinalizerPreservesCrossDexReferencesAndPrunesDeadTables() throws Exception {
+        String holder = "Lo/Holder;";
+        var chunksField = new ImmutableFieldReference(holder, "chunks", "[Ljava/lang/String;");
+        var decodeRef = new ImmutableMethodReference(holder, "get", List.of("J"), "Ljava/lang/String;");
+        int mask = 0x37;
+        String plain = "CrossDexSecret";
+        StringBuilder enc = new StringBuilder();
+        for (int i = 0; i < plain.length(); i++) enc.append((char) (plain.charAt(i) ^ mask));
+        long seed = (((long) mask) << 32) | plain.length();
+
+        var cl = new MethodImplementationBuilder(3);
+        Fixtures.integer(cl, 0, 1);
+        cl.addInstruction(new BuilderInstruction22c(Opcode.NEW_ARRAY, 0, 0, new ImmutableTypeReference("[Ljava/lang/String;")));
+        cl.addInstruction(new BuilderInstruction21c(Opcode.SPUT_OBJECT, 0, chunksField));
+        Fixtures.integer(cl, 1, 0);
+        Fixtures.string(cl, 2, enc.toString());
+        cl.addInstruction(new BuilderInstruction23x(Opcode.APUT_OBJECT, 2, 0, 1));
+        cl.addInstruction(new BuilderInstruction10x(Opcode.RETURN_VOID));
+        Method clinit = new ImmutableMethod(holder, "<clinit>", List.of(), "V",
+                AccessFlags.STATIC.getValue() | AccessFlags.CONSTRUCTOR.getValue(), Set.of(), Set.of(),
+                cl.getMethodImplementation());
+
+        var db = new MethodImplementationBuilder(10);
+        Fixtures.integer(db, 2, 32);
+        db.addInstruction(new BuilderInstruction23x(Opcode.USHR_LONG, 0, 8, 2));
+        db.addInstruction(new BuilderInstruction12x(Opcode.LONG_TO_INT, 2, 0));
+        db.addInstruction(new BuilderInstruction12x(Opcode.LONG_TO_INT, 3, 8));
+        db.addInstruction(new BuilderInstruction22s(Opcode.AND_INT_LIT16, 3, 3, 0x0fff));
+        db.addInstruction(new BuilderInstruction22c(Opcode.NEW_ARRAY, 4, 3, new ImmutableTypeReference("[C")));
+        db.addInstruction(new BuilderInstruction21c(Opcode.SGET_OBJECT, 5, chunksField));
+        Fixtures.integer(db, 6, 0);
+        db.addInstruction(new BuilderInstruction23x(Opcode.AGET_OBJECT, 5, 5, 6));
+        db.addLabel("loop");
+        db.addInstruction(new BuilderInstruction22t(Opcode.IF_GE, 6, 3, bLabel(db, "done")));
+        db.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_VIRTUAL, 2, 5, 6, 0, 0, 0,
+                new ImmutableMethodReference("Ljava/lang/String;", "charAt", List.of("I"), "C")));
+        db.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT, 7));
+        db.addInstruction(new BuilderInstruction23x(Opcode.XOR_INT, 7, 7, 2));
+        db.addInstruction(new BuilderInstruction12x(Opcode.INT_TO_CHAR, 7, 7));
+        db.addInstruction(new BuilderInstruction23x(Opcode.APUT_CHAR, 7, 4, 6));
+        db.addInstruction(new BuilderInstruction22b(Opcode.ADD_INT_LIT8, 6, 6, 1));
+        Fixtures.go(db, "loop");
+        db.addLabel("done");
+        db.addInstruction(new BuilderInstruction21c(Opcode.NEW_INSTANCE, 7, new ImmutableTypeReference("Ljava/lang/String;")));
+        db.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_DIRECT, 2, 7, 4, 0, 0, 0,
+                new ImmutableMethodReference("Ljava/lang/String;", "<init>", List.of("[C"), "V")));
+        db.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 7));
+        var longParam = List.of(new ImmutableMethodParameter("J", Set.of(), null));
+        Method decode = new ImmutableMethod(holder, "get", longParam, "Ljava/lang/String;",
+                AccessFlags.PUBLIC.getValue() | AccessFlags.STATIC.getValue(), Set.of(), Set.of(),
+                db.getMethodImplementation());
+        Field chunksDef = new ImmutableField(holder, "chunks", "[Ljava/lang/String;",
+                AccessFlags.PUBLIC.getValue() | AccessFlags.STATIC.getValue() | AccessFlags.FINAL.getValue(),
+                null, Set.of(), Set.of());
+
+        var constCall = new MethodImplementationBuilder(3);
+        constCall.addInstruction(new BuilderInstruction51l(Opcode.CONST_WIDE, 0, seed));
+        constCall.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 2, 0, 1, 0, 0, 0, decodeRef));
+        constCall.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 2));
+        constCall.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 2));
+        Method primaryCaller = proxyMethod("Lo/Primary;", "read", List.of(), "Ljava/lang/String;", constCall.getMethodImplementation());
+        DexFile dex1 = new ImmutableDexFile(Opcodes.forApi(28), List.of(
+                new ImmutableClassDef(holder, AccessFlags.PUBLIC.getValue(), "Ljava/lang/Object;", List.of(), null,
+                        Set.of(), List.of(chunksDef), List.of(clinit, decode)),
+                proxyClass("Lo/Primary;", List.of(primaryCaller))));
+
+        var closedEval = List.of(new TransformerSpec("strings.eval",
+                new TransformerOptions(Map.of("removeDecryptedCalls", true, "assumeClosedWorld", true))));
+        var runner = new DeobfuscationRunner(new Deobfuscator(TransformerRegistry.discover()));
+
+        // A. Unfolded dynamic-seed call in classes2.dex must preserve decryptor, chunks, and <clinit> in classes.dex.
+        var dynB = new MethodImplementationBuilder(3);
+        dynB.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 2, 1, 2, 0, 0, 0, decodeRef));
+        dynB.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 0));
+        dynB.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 0));
+        DexFile dex2LiveCall = new ImmutableDexFile(Opcodes.forApi(28), List.of(
+                proxyClass("Lsec/Use;", List.of(proxyMethod("Lsec/Use;", "dyn", List.of("J"), "Ljava/lang/String;", dynB.getMethodImplementation())))));
+        Path apkLive = buildMultidexApk("live-call.apk", dex1, dex2LiveCall);
+        Path outLive = directory.getRoot().toPath().resolve("live-call.out.apk");
+        runner.runInput(new RunConfiguration(apkLive, outLive, null, false, 10, closedEval));
+        try (ApkArchive out = new ApkArchive(outLive)) {
+            DexContext ctx = new DexContext(out.combined());
+            assertEquals(List.of(plain), constStrings(ctx.methods().get(Signatures.of(primaryCaller))));
+            assertTrue("Cross-DEX unfolded call must retain decryptor", ctx.methods().containsKey(Signatures.of(decode)));
+            assertTrue("Cross-DEX unfolded call must retain chunk table", ctx.fields().containsKey(Signatures.of(chunksDef)));
+            assertTrue("Cross-DEX unfolded call must retain <clinit>", ctx.methods().containsKey(Signatures.of(clinit)));
+        }
+
+        // B. Reflective field lookup on "chunks" in classes2.dex must preserve chunks and <clinit> even when get(J) is pruned.
+        var reflB = new MethodImplementationBuilder(3);
+        reflB.addInstruction(new BuilderInstruction21c(Opcode.CONST_CLASS, 0, new ImmutableTypeReference(holder)));
+        Fixtures.string(reflB, 1, "chunks");
+        reflB.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_VIRTUAL, 2, 0, 1, 0, 0, 0,
+                new ImmutableMethodReference("Ljava/lang/Class;", "getDeclaredField", List.of("Ljava/lang/String;"), "Ljava/lang/reflect/Field;")));
+        reflB.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 2));
+        reflB.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 2));
+        DexFile dex2ReflField = new ImmutableDexFile(Opcodes.forApi(28), List.of(
+                proxyClass("Lsec/Refl;", List.of(proxyMethod("Lsec/Refl;", "field", List.of(), "Ljava/lang/reflect/Field;", reflB.getMethodImplementation())))));
+        Path apkRefl = buildMultidexApk("refl-field.apk", dex1, dex2ReflField);
+        Path outRefl = directory.getRoot().toPath().resolve("refl-field.out.apk");
+        runner.runInput(new RunConfiguration(apkRefl, outRefl, null, false, 10, closedEval));
+        try (ApkArchive out = new ApkArchive(outRefl)) {
+            DexContext ctx = new DexContext(out.combined());
+            assertFalse("Unreferenced decryptor can be pruned", ctx.methods().containsKey(Signatures.of(decode)));
+            assertTrue("Cross-DEX reflective getDeclaredField must retain chunk table", ctx.fields().containsKey(Signatures.of(chunksDef)));
+            assertTrue("Cross-DEX reflective getDeclaredField must retain <clinit>", ctx.methods().containsKey(Signatures.of(clinit)));
+        }
+
+        // C. Cross-DEX constant call in classes2.dex is decrypted AND unreferenced decryptor/table/<clinit> are pruned.
+        Method secConstCaller = proxyMethod("Lsec/Const;", "read", List.of(), "Ljava/lang/String;", constCall.getMethodImplementation());
+        DexFile dex2Const = new ImmutableDexFile(Opcodes.forApi(28), List.of(proxyClass("Lsec/Const;", List.of(secConstCaller))));
+        Path apkPrune = buildMultidexApk("prune-all.apk", dex1, dex2Const);
+        Path outPrune = directory.getRoot().toPath().resolve("prune-all.out.apk");
+        runner.runInput(new RunConfiguration(apkPrune, outPrune, null, false, 10, closedEval));
+        try (ApkArchive out = new ApkArchive(outPrune)) {
+            assertEquals("classes.dex", out.classOwners().get(holder));
+            assertEquals("classes2.dex", out.classOwners().get("Lsec/Const;"));
+            DexContext ctx = new DexContext(out.combined());
+            assertEquals(List.of(plain), constStrings(ctx.methods().get(Signatures.of(primaryCaller))));
+            assertEquals(List.of(plain), constStrings(ctx.methods().get(Signatures.of(secConstCaller))));
+            assertFalse(ctx.methods().containsKey(Signatures.of(decode)));
+            assertFalse(ctx.fields().containsKey(Signatures.of(chunksDef)));
+            assertFalse(ctx.methods().containsKey(Signatures.of(clinit)));
+        }
+        Path outPrune2 = directory.getRoot().toPath().resolve("prune-all.pass2.apk");
+        var pass2 = runner.runInput(new RunConfiguration(outPrune, outPrune2, null, false, 10, closedEval));
+        assertEquals(0, pass2.result().changedMethods());
+        assertEquals(0, pass2.result().dexEdits());
+    }
+
+    private Path buildMultidexApk(String name, DexFile dex1, DexFile dex2) throws IOException {
+        Path d1 = directory.newFolder().toPath().resolve("classes.dex");
+        Path d2 = directory.newFolder().toPath().resolve("classes2.dex");
+        DexFiles.write(d1, dex1);
+        DexFiles.write(d2, dex2);
+        Path apk = directory.getRoot().toPath().resolve(name);
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(apk))) {
+            zip.putNextEntry(new ZipEntry("AndroidManifest.xml"));
+            zip.write(new byte[] {3, 0, 8, 0});
+            zip.closeEntry();
+            zip.putNextEntry(new ZipEntry("classes.dex"));
+            zip.write(Files.readAllBytes(d1));
+            zip.closeEntry();
+            zip.putNextEntry(new ZipEntry("classes2.dex"));
+            zip.write(Files.readAllBytes(d2));
+            zip.closeEntry();
+        }
+        return apk;
     }
 
     private static org.jf.dexlib2.builder.Label bLabel(MethodImplementationBuilder b, String name) {

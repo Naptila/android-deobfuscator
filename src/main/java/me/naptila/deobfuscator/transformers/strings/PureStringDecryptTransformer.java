@@ -575,7 +575,9 @@ public final class PureStringDecryptTransformer implements DexPass, DexFinalizer
             Set<String> ownerDeadFields = new HashSet<>();
             for (String fsig : entry.getValue()) {
                 Field f = output.fields().get(fsig);
-                if (f != null && fieldUses.stream().noneMatch(u -> FieldReferences.mayResolveTo(output, u, f))) {
+                if (f != null
+                        && fieldUses.stream().noneMatch(u -> FieldReferences.mayResolveTo(output, u, f))
+                        && !DynamicMethodAccess.mayDynamicallyTargetField(output, references, f, removedMethods)) {
                     ownerDeadFields.add(fsig);
                 }
             }

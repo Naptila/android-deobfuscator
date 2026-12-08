@@ -2,6 +2,7 @@ package me.naptila.deobfuscator.dex;
 
 import java.util.*;
 import org.jf.dexlib2.AccessFlags;
+import org.jf.dexlib2.iface.Field;
 import org.jf.dexlib2.iface.Method;
 import org.jf.dexlib2.iface.instruction.Instruction;
 import org.jf.dexlib2.iface.instruction.ReferenceInstruction;
@@ -64,14 +65,53 @@ public final class DynamicMethodAccess {
         return false;
     }
 
+    /**
+     * Conservative reflective field lookup check: returns false only when no native code,
+     * dynamic classloader, bulk field enumeration, or unresolved/matching reflective field lookup
+     * exists outside {@code ignoredSources}.
+     */
+    public static boolean mayDynamicallyTargetField(DexContext dex, MethodReferences references,
+                                                    Field candidate, Set<String> ignoredSources) {
+        for (var m : dex.methods().values()) {
+            if (!ignoredSources.contains(Signatures.of(m)) && AccessFlags.NATIVE.isSet(m.getAccessFlags())) return true;
+        }
+        Set<String> checkedSources = new HashSet<>();
+        for (var use : references.uses()) {
+            if (ignoredSources.contains(use.source())) continue;
+            MethodReference m = use.method();
+            String owner = m.getDefiningClass();
+            String name = m.getName();
+            if (owner.startsWith("Ljava/lang/invoke/MethodHandle")
+                    || owner.startsWith("Ldalvik/system/")
+                    || (owner.equals("Ljava/lang/ClassLoader;") && (name.contains("Class") || name.equals("<init>")))
+                    || ((owner.equals("Ljava/lang/System;") || owner.equals("Ljava/lang/Runtime;")) && name.startsWith("load"))) {
+                return true;
+            }
+            if (owner.equals("Ljava/lang/Class;")) {
+                if (name.equals("getDeclaredFields") || name.equals("getFields")) return true;
+                if (name.equals("getDeclaredField") || name.equals("getField")) {
+                    if (!checkedSources.add(use.source())) continue;
+                    Method caller = dex.methods().get(use.source());
+                    if (caller == null || caller.getImplementation() == null) return true;
+                    if (!allNamedLookupsDisjoint(caller, candidate.getName(), "getDeclaredField", "getField")) return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static boolean allNamedLookupsDisjoint(Method caller, String candidateName) {
+        return allNamedLookupsDisjoint(caller, candidateName, "getDeclaredMethod", "getMethod");
+    }
+
+    private static boolean allNamedLookupsDisjoint(Method caller, String candidateName, String declaredName, String publicName) {
         CodeGraph graph = new CodeGraph(caller.getImplementation());
         ConstantAnalysis constants = ConstantAnalysis.withExceptionLocals(graph);
         for (int i = 0; i < graph.size(); i++) {
             Instruction insn = graph.at(i);
             if (!(insn instanceof ReferenceInstruction ref) || !(ref.getReference() instanceof MethodReference m)) continue;
             if (!m.getDefiningClass().equals("Ljava/lang/Class;")) continue;
-            if (!m.getName().equals("getDeclaredMethod") && !m.getName().equals("getMethod")) continue;
+            if (!m.getName().equals(declaredName) && !m.getName().equals(publicName)) continue;
             int[] args = ConstantEvaluator.arguments(insn);
             Constants state = constants.before(i);
             if (args.length < 2 || state == null) return false;
