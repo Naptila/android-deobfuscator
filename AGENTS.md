@@ -32,8 +32,10 @@ Production packages are under `src/main/java/me/naptila/deobfuscator`.
 - Reuse existing analysis and editing helpers before adding parallel machinery.
   Keep feature-specific helpers with their owning feature.
 - Prefer generic passes over narrow vendor-specific hacks: put general
-  bytecode transformations (constant/branch/switch folding, jump threading,
-  bounded pure micro-interpretation, dead non-escaping array elimination,
+  bytecode transformations (constant/branch/switch folding, generic
+  control-flow unflattening via `SwitchDispatchers`/`ComparisonDispatchers`/
+  `DispatcherRecovery` and `dex.unflatten`, jump threading, bounded pure
+  micro-interpretation, dead non-escaping array elimination,
   forwarding-trampoline inlining, CFG cleanup) in `dex` and generic
   transformers (`transformers/cleanup`, `transformers/strings`). Keep vendor
   passes (`transformers/np`, etc.) thin to peel proprietary structural wrappers

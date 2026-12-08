@@ -32,14 +32,15 @@ Windows 环境请使用 `gradlew.bat` 与 `build\install\deobfuscator\bin\deobfu
 | `strings.decrypt` | 是 | 按精确方法签名求解 UTF-16 XOR（`xorMethods`）与 StringFog（`stringFogXorMethods`）解密调用 |
 | `strings.eval` | 是 | 在有界纯净 Dalvik 微解释器中求解通用静态字符串解密器（如 StringFog v4/v5、Obfuscapk AES/Base64/XOR），并清除死本地数组 |
 | `np.opaque-predicates` | 是 | 计算已验证的字符串哈希与 `GuardInt` 辅助函数，折叠不透明条件分支 |
-| `np.dispatcher` | 是 | 还原控制流平坦化的 `switch` 状态机分发路径与共享整数状态更新 |
+| `np.dispatcher` | 是 | 还原 NP 控制流平坦化的 `switch` 状态机分发路径与共享整数状态更新 |
 | `np.flower` | 是 | 还原花指令使用的 XOR/哈希 `switch` 分发器及等值比较链 |
-| `dex.cfg-simplify` | 是 | 通用折叠可证明的常量分支/开关、合并冗余 `goto` 链并清理不可达代码与死赋值 |
+| `dex.unflatten` | 是 | 通用还原 `switch` 与比较树控制流平坦化状态机分发器（如 BlackObfuscator / OLLVM） |
+| `dex.cfg-simplify` | 是 | 通用折叠可证明的常量分支/开关、合并冗余 `goto` 链、清理不可达代码与死赋值，并恢复平坦化控制流布局 |
 | `np.reflection` | 否 | 结合 `classpath` 元数据与显式运行时假设，还原 NP 反射缓存分发调用 |
 
-未显式指定 `transformers` 时，默认按上表顺序运行前 11 条规则。单个方法在每轮规则执行后会自动运行公共清理（`dex.constant-switch`、`dex.unreachable`、`np.cleanup`），循环迭代直至字节码不再变化或达到 `maxRounds`（默认 `20` 轮）。全部方法处理完成后，跨方法收尾按“适配方法链接 → 成员与字符串改写 → 无用定义清理 → 字符串表回收”四个阶段依次执行。
+未显式指定 `transformers` 时，默认按上表顺序运行前 12 条规则。单个方法在每轮规则执行后会自动运行公共清理（`dex.constant-switch`、`dex.unreachable`、`np.cleanup`），循环迭代直至字节码不再变化或达到 `maxRounds`（默认 `20` 轮）。全部方法处理完成后，跨方法收尾按“适配方法链接 → 成员与字符串改写 → 无用定义清理 → 字符串表回收”四个阶段依次执行。
 
-所有辅助类与方法均按字节码结构与语义识别，不依赖固定的类名或方法名。目前已验证覆盖 NP 管理器 3.1.54+ / 3.5.x 常见混淆预设、Obfuscapk（`ConstStringEncryption`、`ArithmeticBranch`、`Goto`、`CallIndirection`）、StringFog（字节数组与 Base64 XOR）以及多选项叠加样本。遇到未知模板或证明条件不足的路径时，原指令会原样保留并在 JSON 报告中记录原因。当前未实现 NP 资源 ID 解密。
+所有辅助类与方法均按字节码结构与语义识别，不依赖固定的类名或方法名。目前已验证覆盖 NP 管理器 3.1.54+ / 3.5.x 常见混淆预设、BlackObfuscator 2.x（深度 `-d 1`～`-d 3`）、Obfuscapk（`ConstStringEncryption`、`ArithmeticBranch`、`Goto`、`CallIndirection`）、StringFog（字节数组与 Base64 XOR）以及多选项叠加样本。遇到未知模板或证明条件不足的路径时，原指令会原样保留并在 JSON 报告中记录原因。当前未实现 NP 资源 ID 解密。
 
 ## 命令行与配置文件
 

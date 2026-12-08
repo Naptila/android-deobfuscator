@@ -32,14 +32,15 @@ On Windows, use `gradlew.bat` and `build\install\deobfuscator\bin\deobfuscator.b
 | `strings.decrypt` | Yes | Evaluate configured UTF-16 XOR (`xorMethods`) and StringFog (`stringFogXorMethods`) decryptor signatures |
 | `strings.eval` | Yes | Evaluate pure static string decryptors (e.g., StringFog v4/v5, Obfuscapk AES/Base64/XOR) in a bounded Dalvik micro-interpreter and eliminate dead local arrays |
 | `np.opaque-predicates` | Yes | Fold verified string-hash and `GuardInt` predicates and eliminate dead branches |
-| `np.dispatcher` | Yes | Unflatten `switch` state-machine dispatchers and shared integer state updates |
+| `np.dispatcher` | Yes | Unflatten NP `switch` state-machine dispatchers and shared integer state updates |
 | `np.flower` | Yes | Recover junk-code XOR/hash `switch` dispatchers and equality comparison chains |
-| `dex.cfg-simplify` | Yes | Fold proven constant branches/switches, thread redundant `goto` chains, and prune unreachable/dead code |
+| `dex.unflatten` | Yes | Unflatten generic `switch` and comparison-tree control-flow state dispatchers (e.g., BlackObfuscator / OLLVM) |
+| `dex.cfg-simplify` | Yes | Fold proven constant branches/switches, thread redundant `goto` chains, prune unreachable/dead code, and restore flattened CFG layouts |
 | `np.reflection` | No | Replace NP reflection-cache dispatchers using `classpath` metadata and explicit runtime assumptions |
 
-When `transformers` is omitted, the default pipeline runs the eleven enabled transformers above in table order. In each method, shared cleanup (`dex.constant-switch`, `dex.unreachable`, `np.cleanup`) runs after the selected features and repeats until reaching a fixed point or `maxRounds` (default `20`). Cross-method finalization then runs in four ordered phases: adapter linking, member/string rewrites, definition cleanup, and string-table collection.
+When `transformers` is omitted, the default pipeline runs the twelve enabled transformers above in table order. In each method, shared cleanup (`dex.constant-switch`, `dex.unreachable`, `np.cleanup`) runs after the selected features and repeats until reaching a fixed point or `maxRounds` (default `20`). Cross-method finalization then runs in four ordered phases: adapter linking, member/string rewrites, definition cleanup, and string-table collection.
 
-Helper classes and methods are matched by bytecode semantics and structure rather than random identifiers. Validated inputs include NP Manager 3.1.54+ / 3.5.x obfuscation presets, Obfuscapk (`ConstStringEncryption`, `ArithmeticBranch`, `Goto`, `CallIndirection`), StringFog (byte-array and Base64 XOR), and combined multi-pass samples. Unrecognized or insufficiently proven code paths are left intact and recorded in the JSON report. NP resource-ID encryption is not implemented.
+Helper classes and methods are matched by bytecode semantics and structure rather than random identifiers. Validated inputs include NP Manager 3.1.54+ / 3.5.x obfuscation presets, BlackObfuscator 2.x (depths `-d 1`..`-d 3`), Obfuscapk (`ConstStringEncryption`, `ArithmeticBranch`, `Goto`, `CallIndirection`), StringFog (byte-array and Base64 XOR), and combined multi-pass samples. Unrecognized or insufficiently proven code paths are left intact and recorded in the JSON report. NP resource-ID encryption is not implemented.
 
 ## CLI and Configuration
 

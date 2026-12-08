@@ -55,7 +55,7 @@ transformers:
 | | `removeDecryptedCalls` | 布尔值 | `false` | 在满足无副作用与类初始化条件时删除已解密的原方法调用 |
 | `strings.eval` | `removeDecryptedCalls` | 布尔值 | `true` | 在证明求值纯净、`<clinit>` 无副作用且被原地修改的数组参数在调用后已死时删除原调用 |
 
-`np.numbers`、`np.opaque-predicates`、`np.dispatcher`、`np.flower` 与 `dex.cfg-simplify` 不接受任何参数。
+`np.numbers`、`np.opaque-predicates`、`np.dispatcher`、`np.flower`、`dex.unflatten` 与 `dex.cfg-simplify` 不接受任何参数。
 
 ### 兼容的显式清理规则 ID
 
@@ -139,7 +139,8 @@ transformers:
 
 - **通用静态字符串求值（`strings.eval`）**：在有界纯净 Dalvik 微解释器（`PureDexInterpreter`）中执行 DEX 内定义的静态字符串辅助方法，严禁 I/O、反射与 `<clinit>` 之外的静态字段写入。仅当求值路径实际执行了字符串解码原语（如 `new String(byte[]/char[])`、`Base64.decode`、`Cipher.doFinal`、`MessageDigest.digest`）且涉及的所有 `<clinit>` 均纯净时才恢复明文。默认开启 `removeDecryptedCalls: true`，在所有被原地修改的数组实参均为调用后即死的非逃逸本地数组时删除原调用，并级联清理死基本类型数组分配（`new-array`、`fill-array-data` 与边界内 `aput-*`）及死赋值。
 - **转发跳板内联（`dex.inline-trampolines`）**：识别纯静态单调用转发跳板（包含被常量分支或冗余 `goto` 包装的跳板），在保持 `<clinit>` 初始化顺序与成员可见性的前提下内联 `static`/`virtual`/`direct`/`interface` 目标调用，并在收尾阶段清理无剩余引用的已内联私有跳板（开启 `assumeClosedWorld: true` 且无活跃动态反射查询可命中时同步清理公开跳板）。
-- **通用控制流化简（`dex.cfg-simplify`）**：折叠已证明的常量条件分支与常量 `switch`，合并冗余 `goto` 链，移除不可达代码块与无引用数据载荷，并清理死纯赋值（含除数已证明为非零常量的整数除法/取余）及死非逃逸基本类型数组。
+- **通用控制流反平坦化（`dex.unflatten`）**：还原通用的 OLLVM / BlackObfuscator `switch` 与比较链状态机分发器，支持常量状态键、`String.hashCode()` 以及整数算术/XOR 转移；对常量字符串上的 `String.hashCode()` 直接折叠为非抛异常常量（可安全跨越 `try-catch` 边界），通过多轮迭代逐层剥离嵌套多深度（如 `-d 2`、`-d 3`）平坦化结构，并自动调度 `dex.constant-switch`、`dex.unreachable` 与 `dex.cfg-simplify`。
+- **通用控制流化简（`dex.cfg-simplify`）**：折叠已证明的常量条件分支与常量 `switch`，合并冗余 `goto` 链，移除不可达代码块与无引用数据载荷，并清理死纯赋值（含常量非空 `String.hashCode()` 调用与除数已证明为非零常量的整数除法/取余）及死非逃逸基本类型数组（支持本地 `move-object*` 别名）。对于包含控制流平坦化证据的方法，同步执行反平坦化后置清理（分支穿线、`switch` 默认边规范化、拆分异常处理重连、共享条件区域特化、条件拷贝下推与逆后序 `BlockLayout` 重排）。
 
 ## 多 DEX APK 处理与 JSON 报告
 

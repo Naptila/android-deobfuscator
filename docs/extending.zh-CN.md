@@ -9,7 +9,7 @@ Android Deobfuscator 采用单 Gradle 模块、Java 17 构建。方法级字节�
 | 包名 | 核心职责 |
 | --- | --- |
 | `core` | 与字节码格式无关的 `Pass`、不动点 `Pipeline` 调度与 `PassResult` |
-| `dex` | 原始输入只读索引（`DexContext`）、方法级事务上下文（`MethodContext`）、控制流图（`CodeGraph`）、常量与寄存器活跃性数据流、安全指令编辑（`Edits`、`ExceptionEdits`、`BranchRelaxation`）及跨方法 `DexFinalizer` |
+| `dex` | 原始输入只读索引（`DexContext`）、方法级事务上下文（`MethodContext`）、控制流图（`CodeGraph`）、常量与寄存器活跃性数据流、共用分发器识别与恢复引擎（`SwitchDispatchers`、`ComparisonDispatchers`、`DispatcherRecovery`）、安全指令编辑（`Edits`、`ExceptionEdits`、`BranchRelaxation`）及跨方法 `DexFinalizer` |
 | `transform` | `TransformerProvider` SPI 发现、自动清理调度去重及每次运行独立实例构造 |
 | `config` | YAML 配置读取（`YamlConfiguration`）、`RunConfiguration` 与强类型 `TransformerOptions` |
 | `app` | 内存级 `Deobfuscator` 门面与文件级 `DeobfuscationRunner` 执行流程 |
@@ -24,7 +24,7 @@ Android Deobfuscator 采用单 Gradle 模块、Java 17 构建。方法级字节�
 | --- | --- |
 | `np`（根包） | `NpTransformer` 公共基类与每轮末尾执行的内部 `NpCleanup` |
 | `np.analysis` | 按输入缓存的 `NpAnalysis`、`NpModel`、规范化辅助函数形态匹配、整数表达式求解及 `NpArrays` 加密表初始化与逃逸分析 |
-| `np.controlflow` | 平坦化 `switch` 恢复、花指令 `switch`/比较链恢复、不透明谓词折叠及共用的 `DispatcherRecovery` |
+| `np.controlflow` | 轻量化 NP 控制流适配层（平坦化 `switch`、花指令 `switch`/比较链、不透明谓词及复用 `dex.DispatcherRecovery` 的 `NpDispatcherStrategy`） |
 | `np.strings` | `short[]` XOR 调用点解密、`NpStringCalls` 边界与可删除性证明及 `StringTables` 无引用加密表回收 |
 | `np.numbers` | 32 位整数常量还原与 64 位 XOR 常量还原 |
 | `np.instructions` | `int`/`long` 算术与位运算展开化简、加减偏移抵消、构造器别名规范化及可选 `float`/`double` 代数恢复 |

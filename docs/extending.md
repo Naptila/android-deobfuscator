@@ -9,7 +9,7 @@ Android Deobfuscator is a single-module Java 17 Gradle project. Per-method bytec
 | Package | Responsibility |
 | --- | --- |
 | `core` | Format-independent `Pass`, fixed-point `Pipeline`, and `PassResult` |
-| `dex` | Immutable input index (`DexContext`), transactional `MethodContext`, CFG (`CodeGraph`), constant/liveness data flow, instruction editing (`Edits`, `ExceptionEdits`, `BranchRelaxation`), and cross-method `DexFinalizer` |
+| `dex` | Immutable input index (`DexContext`), transactional `MethodContext`, CFG (`CodeGraph`), constant/liveness data flow, shared dispatcher detection/recovery (`SwitchDispatchers`, `ComparisonDispatchers`, `DispatcherRecovery`), instruction editing (`Edits`, `ExceptionEdits`, `BranchRelaxation`), and cross-method `DexFinalizer` |
 | `transform` | `TransformerProvider` SPI discovery, cleanup scheduling/deduplication, and fresh pass instantiation |
 | `config` | YAML configuration reader (`YamlConfiguration`), `RunConfiguration`, and typed `TransformerOptions` |
 | `app` | Programmatic `Deobfuscator` facade and file-level `DeobfuscationRunner` workflow |
@@ -24,7 +24,7 @@ NP Manager support under `transformers.np` is split by domain:
 | --- | --- |
 | `np` (root) | `NpTransformer` base class and shared end-of-round `NpCleanup` |
 | `np.analysis` | Cached `NpAnalysis`, `NpModel`, normalized helper-shape matchers, integer expression solver, and `NpArrays` table/escape analysis |
-| `np.controlflow` | Flattened `switch` recovery, junk-code `switch`/comparison chains, opaque predicates, and shared `DispatcherRecovery` |
+| `np.controlflow` | Thin NP wrappers for flattened `switch` recovery, junk-code `switch`/comparison chains, opaque predicates, and `NpDispatcherStrategy` delegating to shared `dex.DispatcherRecovery` |
 | `np.strings` | `short[]` XOR call-site decryption, `NpStringCalls` bounds/removability proofs, and `StringTables` dead-table collection |
 | `np.numbers` | Integer constant folding and 64-bit XOR constant recovery |
 | `np.instructions` | Expanded `int`/`long` bitwise and arithmetic folding, additive offset cancellation, constructor alias normalization, and opt-in `float`/`double` recovery |

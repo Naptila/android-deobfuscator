@@ -55,7 +55,7 @@ All boolean options default to `false` except `inlineProtected` and `strings.eva
 | | `removeDecryptedCalls` | Boolean | `false` | Remove decoded calls once purity and class-initialization conditions hold |
 | `strings.eval` | `removeDecryptedCalls` | Boolean | `true` | Remove evaluated calls when purity, pure `<clinit>`, and dead mutated-argument checks pass |
 
-`np.numbers`, `np.opaque-predicates`, `np.dispatcher`, `np.flower`, and `dex.cfg-simplify` take no options.
+`np.numbers`, `np.opaque-predicates`, `np.dispatcher`, `np.flower`, `dex.unflatten`, and `dex.cfg-simplify` take no options.
 
 ### Legacy Explicit Cleanup IDs
 
@@ -139,7 +139,8 @@ Selecting any NP transformer automatically appends shared cleanup once (`dex.con
 
 - **Pure string evaluation (`strings.eval`)**: Evaluates eligible DEX-defined static `String`-returning helpers in a bounded pure Dalvik micro-interpreter (`PureDexInterpreter`) without executing untrusted I/O, reflection, or non-`<clinit>` static writes. A call is restored only when execution uses a string-decoding primitive (such as `new String(byte[]/char[])`, `Base64.decode`, `Cipher.doFinal`, or `MessageDigest.digest`) and all touched `<clinit>` methods are proven pure. When `removeDecryptedCalls: true` (default), the call is removed whenever any in-place-mutated array argument is a fresh, non-escaping local array that is dead after the call, followed by dead primitive-array allocation (`new-array` / `fill-array-data` / in-bounds `aput-*`) and dead-assignment elimination.
 - **Forwarding trampoline inlining (`dex.inline-trampolines`)**: Recognizes pure static 1-call forwarding trampolines (including trampolines wrapped in trivial constant branches or `goto` bounces), inlines direct/virtual/interface/static targets when `<clinit>` order and member visibility are preserved, and deletes unreferenced inlined private trampolines (plus public trampolines when `assumeClosedWorld: true` and no live dynamic lookup can target them).
-- **Control-flow simplification (`dex.cfg-simplify`)**: Folds proven constant conditional branches and switches, threads redundant `goto` chains, prunes unreachable blocks and payloads, and removes dead pure assignments (including integer `div`/`rem` with proven non-zero constant divisors) and dead non-escaping primitive arrays.
+- **Control-flow unflattening (`dex.unflatten`)**: Unflattens generic OLLVM / BlackObfuscator `switch` and comparison-chain state machines powered by constant state keys, `String.hashCode()`, or integer arithmetic/XOR transitions. Evaluates proven `String.hashCode()` calls on constant string literals directly into constants (safely crossing `try-catch` boundaries without cloning throwing instructions), peels nested multi-depth dispatchers iteratively across rounds, and automatically schedules `dex.constant-switch`, `dex.unreachable`, and `dex.cfg-simplify`.
+- **Control-flow simplification (`dex.cfg-simplify`)**: Folds proven constant conditional branches and switches, threads redundant `goto` chains, prunes unreachable blocks and payloads, and removes dead pure assignments (including proven non-null constant `String.hashCode()` calls and integer `div`/`rem` with proven non-zero constant divisors) and dead non-escaping primitive arrays (across local `move-object*` aliases). For methods with control-flow flattening evidence, also runs post-unflattening cleanup (`BranchThreading`, switch-default normalization, split-handler reconnection, shared conditional region specialization, conditional copy motion, and reverse-postorder `BlockLayout`).
 
 ## Multi-DEX APKs and JSON Reports
 

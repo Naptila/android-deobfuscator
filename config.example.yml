@@ -50,6 +50,7 @@ transformers:
   - np.opaque-predicates
   - np.dispatcher
   - np.flower
+  - dex.unflatten
   - dex.cfg-simplify
   # Optional NP reflection-cache recovery (requires classpath metadata and runtime assumptions):
   # - id: np.reflection
