@@ -59,7 +59,7 @@ build/install/deobfuscator/bin/deobfuscator --config config.example.yml
 - `--transformers <id,id,...>`（别名 `--passes`）：覆盖启用的规则列表；传入 `""` 或配置 `transformers: []` 将禁用全部规则。
 - `--max-rounds <n>`：设置单个方法的最大不动点迭代轮数。
 - `--xor-method <sig>`：快捷向 `strings.decrypt` 追加一条 UTF-16 XOR 解密方法签名（如 `Lpkg/Cls;->decode(Ljava/lang/String;I)Ljava/lang/String;`）。
-- `--list-transformers`（别名 `--list-passes`）/ `--help`：列出所有已注册规则或打印帮助信息。
+- `--list-transformers`（别名 `--list-passes`）/ `--version` / `--help`：列出所有已注册规则、打印工具版本或帮助信息。
 
 进程退出码：
 - `0`：全部流程正常完成。

@@ -59,7 +59,7 @@ Common CLI options:
 - `--transformers <id,id,...>` (alias `--passes`): Override the active transformer list. Passing `""` or `transformers: []` runs zero transformers.
 - `--max-rounds <n>`: Set the maximum fixed-point iterations per method.
 - `--xor-method <sig>`: Shortcut to append a UTF-16 XOR method signature (`Lpkg/Cls;->decode(Ljava/lang/String;I)Ljava/lang/String;`) to `strings.decrypt`.
-- `--list-transformers` (alias `--list-passes`) / `--help`: Print available transformer IDs or CLI usage.
+- `--list-transformers` (alias `--list-passes`) / `--version` / `--help`: Print available transformer IDs, tool version, or CLI usage.
 
 Exit codes:
 - `0`: Processing completed cleanly.

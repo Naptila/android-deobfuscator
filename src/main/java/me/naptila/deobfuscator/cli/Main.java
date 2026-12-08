@@ -21,6 +21,7 @@ public final class Main {
         try {
             CliArguments arguments = CliArguments.parse(args);
             if (arguments.help()) { help(out); return 0; }
+            if (arguments.version()) { out.println("deobfuscator " + version()); return 0; }
             TransformerRegistry registry = TransformerRegistry.discover();
             if (arguments.list()) {
                 registry.providers().stream()
@@ -64,10 +65,16 @@ public final class Main {
                   --xor-method SIG      Append a UTF-16 XOR model to strings.decrypt
                   --list-passes         Alias for --list-transformers
                   --passes id,id        Alias for --transformers
+                  --version             Print tool version and exit
                 CLI paths are relative to the working directory; YAML paths to the YAML file.
                 Existing output files are never overwritten. Input may be DEX or APK (including multidex).
                 APK output is unsigned; re-sign before installation. Resources are preserved.
                 Exit codes: 0 success, 1 input/output/config error, 2 partial result (see report).
                 """);
+    }
+
+    private static String version() {
+        String impl = Main.class.getPackage() == null ? null : Main.class.getPackage().getImplementationVersion();
+        return impl != null && !impl.isBlank() ? impl : "0.2.0";
     }
 }

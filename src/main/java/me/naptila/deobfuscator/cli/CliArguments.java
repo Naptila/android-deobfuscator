@@ -14,13 +14,14 @@ import me.naptila.deobfuscator.config.YamlConfiguration;
 final class CliArguments {
     private final Map<String, String> values = new HashMap<>();
     private final List<String> xorMethods = new ArrayList<>();
-    private boolean dryRun, list, help;
+    private boolean dryRun, list, help, version;
 
     static CliArguments parse(String[] args) {
         CliArguments result = new CliArguments();
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--help", "-h" -> result.help = true;
+                case "--version", "-V" -> result.version = true;
                 case "--dry-run" -> result.dryRun = true;
                 case "--list-passes", "--list-transformers" -> result.list = true;
                 case "--xor-method" -> {
@@ -39,6 +40,7 @@ final class CliArguments {
     }
 
     boolean help() { return help; }
+    boolean version() { return version; }
     boolean list() { return list; }
 
     RunConfiguration configuration() throws IOException {

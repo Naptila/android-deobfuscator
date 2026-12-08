@@ -236,6 +236,9 @@ public class CliAndWorkflowTest {
         assertEquals(0, Main.run(new String[] {"--input", input.toString(), "--output", dryOutput.toString(), "--dry-run"}, log, log));
         assertFalse(Files.exists(dryOutput));
         assertEquals(1, Main.run(new String[] {"--input", input.toString(), "--dry-run", "--passes", "not-a-pass"}, log, log));
+        ByteArrayOutputStream versionOut = new ByteArrayOutputStream();
+        assertEquals(0, Main.run(new String[] {"--version"}, new PrintStream(versionOut), log));
+        assertTrue(versionOut.toString(StandardCharsets.UTF_8).trim().startsWith("deobfuscator 0.2.0"));
     }
 
     @Test
