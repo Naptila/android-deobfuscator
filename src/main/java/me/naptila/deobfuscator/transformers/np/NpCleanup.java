@@ -11,6 +11,7 @@ import me.naptila.deobfuscator.core.PassResult;
 import me.naptila.deobfuscator.dex.BlockLayout;
 import me.naptila.deobfuscator.dex.BranchThreading;
 import me.naptila.deobfuscator.dex.CodeGraph;
+import me.naptila.deobfuscator.dex.ComparisonDispatchers;
 import me.naptila.deobfuscator.dex.ConditionalCopies;
 import me.naptila.deobfuscator.dex.ConstantAnalysis;
 import me.naptila.deobfuscator.dex.ConstantEvaluator;
@@ -31,10 +32,10 @@ import me.naptila.deobfuscator.dex.Signatures;
 import me.naptila.deobfuscator.dex.SpecializedTails;
 import me.naptila.deobfuscator.dex.SwitchDefaultEdges;
 import me.naptila.deobfuscator.dex.SwitchDefaults;
+import me.naptila.deobfuscator.dex.SwitchDispatchers;
 import me.naptila.deobfuscator.transform.TransformerProvider;
 import me.naptila.deobfuscator.transformers.np.analysis.NpHelpers;
 import me.naptila.deobfuscator.transformers.np.analysis.NpModel;
-import me.naptila.deobfuscator.transformers.np.controlflow.ComparisonDispatchers;
 import me.naptila.deobfuscator.transformers.np.controlflow.FlowerPatterns;
 import me.naptila.deobfuscator.transformers.np.strings.NpStringCalls;
 import me.naptila.deobfuscator.transformers.np.strings.StringTables;
@@ -85,7 +86,8 @@ public final class NpCleanup extends NpTransformer implements DexFinalizer {
         }
         CodeGraph original = context.originalGraph();
         if (!applies(context, original) && !model.stringGetters().containsKey(Signatures.of(context.original()))
-                && FlowerPatterns.find(original, model).isEmpty() && ComparisonDispatchers.find(original, model).comparisons().isEmpty()) {
+                && FlowerPatterns.find(original, model).isEmpty()
+                && !hasComparisonDispatcher(original, model)) {
             // Optimization can rearrange ordinary short-circuit and switch edges
             // without adding a helper reference to the affected business method.
             // These layout rules need no helper-derived value or deletion proof.
@@ -344,9 +346,17 @@ public final class NpCleanup extends NpTransformer implements DexFinalizer {
                 && f.getDefiningClass().equals(caller);
     }
 
+    private static boolean hasComparisonDispatcher(CodeGraph graph, NpModel model) {
+        return !ComparisonDispatchers.find(graph, insn -> CodeGraph.isStaticInvoke(insn.getOpcode())
+                && insn instanceof ReferenceInstruction ref
+                && ref.getReference() instanceof MethodReference method
+                && model.helpers().hashes().contains(Signatures.of(method))).comparisons().isEmpty();
+    }
+
     private static boolean hasControlFlowEvidence(CodeGraph graph, NpModel model) {
-        if (!FlowerPatterns.find(graph, model).isEmpty()
-                || !ComparisonDispatchers.find(graph, model).comparisons().isEmpty()) {
+        if (SwitchDispatchers.hasFlatteningEvidence(graph)
+                || !FlowerPatterns.find(graph, model).isEmpty()
+                || hasComparisonDispatcher(graph, model)) {
             return true;
         }
         for (int i = 0; i < graph.size(); i++) {

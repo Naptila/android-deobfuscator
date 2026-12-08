@@ -1,50 +1,57 @@
-package me.naptila.deobfuscator.transformers.np.controlflow;
+package me.naptila.deobfuscator.dex;
 
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-import me.naptila.deobfuscator.core.PassResult;
-import me.naptila.deobfuscator.dex.CodeGraph;
-import me.naptila.deobfuscator.dex.ConstantAnalysis;
-import me.naptila.deobfuscator.dex.ConstantBranches;
-import me.naptila.deobfuscator.dex.ConstantEvaluator;
-import me.naptila.deobfuscator.dex.Constants;
-import me.naptila.deobfuscator.dex.Edits;
-import me.naptila.deobfuscator.dex.MethodContext;
-import me.naptila.deobfuscator.dex.Signatures;
-import me.naptila.deobfuscator.transformers.np.analysis.NpHelpers;
-import me.naptila.deobfuscator.transformers.np.analysis.NpModel;
 import org.jf.dexlib2.Opcode;
 import org.jf.dexlib2.builder.BuilderInstruction;
 import org.jf.dexlib2.iface.instruction.Instruction;
-import org.jf.dexlib2.iface.instruction.ReferenceInstruction;
-import org.jf.dexlib2.iface.reference.FieldReference;
-import org.jf.dexlib2.iface.reference.MethodReference;
+import org.jf.dexlib2.iface.instruction.OneRegisterInstruction;
 
-final class DispatcherRecovery {
-    private final NpModel model;
+/** Specializes proven incoming edges to flattened switch and comparison-chain dispatchers. */
+public final class DispatcherRecovery {
+    public interface Strategy {
+        ConstantAnalysis analyze(CodeGraph graph);
+
+        void step(Instruction instruction, Constants state);
+
+        default boolean allowExtraPrefix(Instruction instruction) {
+            return false;
+        }
+    }
+
+    public static final Strategy GENERIC = new Strategy() {
+        @Override
+        public ConstantAnalysis analyze(CodeGraph graph) {
+            return new ConstantAnalysis(graph, ConstantEvaluator::step, true, true);
+        }
+
+        @Override
+        public void step(Instruction instruction, Constants state) {
+            ConstantEvaluator.step(instruction, state);
+        }
+    };
+
+    private final Strategy strategy;
     private final boolean allowDefault;
     private final boolean integerPrefix;
 
-    DispatcherRecovery(NpModel model, boolean allowDefault, boolean integerPrefix) {
-        this.model = model;
+    public DispatcherRecovery(Strategy strategy, boolean allowDefault, boolean integerPrefix) {
+        this.strategy = strategy;
         this.allowDefault = allowDefault;
         this.integerPrefix = integerPrefix;
     }
 
-    PassResult run(MethodContext context, Set<Integer> dispatchers) {
-        return run(context, dispatchers, Set.of());
+    public me.naptila.deobfuscator.core.PassResult run(MethodContext context, Set<Integer> dispatchers) {
+        return run(context, dispatchers, Set.of(), Set.of());
     }
 
-    PassResult run(MethodContext context, Set<Integer> dispatchers, Set<Integer> comparisons) {
-        return run(context, dispatchers, comparisons, Set.of());
-    }
-
-    PassResult run(MethodContext context, Set<Integer> dispatchers, Set<Integer> comparisons, Set<Integer> defaultExits) {
+    public me.naptila.deobfuscator.core.PassResult run(MethodContext context, Set<Integer> dispatchers,
+                                                       Set<Integer> comparisons, Set<Integer> defaultExits) {
         CodeGraph graph = context.graph();
-        ConstantAnalysis facts = model.analyze(graph);
+        ConstantAnalysis facts = strategy.analyze(graph);
         List<Edits.Edit> edits = new ArrayList<>();
         int unresolved = 0;
         Set<String> notes = new LinkedHashSet<>();
@@ -58,7 +65,7 @@ final class DispatcherRecovery {
             Constants state = facts.before(source);
             if (state == null) continue;
 
-            model.step(insn, state);
+            strategy.step(insn, state);
             List<BuilderInstruction> route = specialize(context, graph, source, target, dispatchers, comparisons, defaultExits, state, notes);
             if (route == null) {
                 if (dispatchers.contains(target)) unresolved++;
@@ -68,8 +75,8 @@ final class DispatcherRecovery {
         }
 
         Edits.apply(context.code(), edits);
-        if (unresolved != 0) notes.add("unresolved NP dispatcher edges: " + unresolved);
-        return new PassResult(edits.size(), List.copyOf(notes));
+        if (unresolved != 0) notes.add("unresolved dispatcher edges: " + unresolved);
+        return new me.naptila.deobfuscator.core.PassResult(edits.size(), List.copyOf(notes));
     }
 
     private List<BuilderInstruction> specialize(MethodContext context, CodeGraph graph, int source, int start,
@@ -101,9 +108,11 @@ final class DispatcherRecovery {
                 continue;
             }
             if (dispatchers.contains(pc)) {
-                if (!(state.get(NpHelpers.reg(insn)) instanceof Integer key)) return null;
+                if (!(state.get(((OneRegisterInstruction) insn).getRegisterA()) instanceof Integer key)) return null;
                 int destination = graph.switchTarget(pc, key);
-                if (destination != pc && (allowDefault || destination != pc + 1) && !visited.contains(destination)) {
+                boolean allowedTarget = allowDefault || destination != pc + 1
+                        || !SwitchDispatchers.isLoopingDefault(graph, pc);
+                if (destination != pc && allowedTarget && !visited.contains(destination)) {
                     prefix.add(Edits.jump(context.code(), destination));
                     return prefix;
                 }
@@ -118,19 +127,36 @@ final class DispatcherRecovery {
                 continue;
             }
 
+            // Fold pure String.hashCode() on a proven non-null String literal directly into a constant.
+            // Because the constant never throws, this safely crosses try-catch boundaries.
+            if (ConstantEvaluator.isStringHash(insn)) {
+                int[] args = ConstantEvaluator.arguments(insn);
+                if (args.length != 1 || !(state.get(args[0]) instanceof String literal)) return null;
+                int hash = literal.hashCode();
+                strategy.step(insn, state);
+                if (pc + 1 < graph.size()
+                        && graph.at(pc + 1).getOpcode() == Opcode.MOVE_RESULT
+                        && !graph.leaders().contains(pc + 1)) {
+                    Instruction moveRes = graph.at(pc + 1);
+                    int dest = ((OneRegisterInstruction) moveRes).getRegisterA();
+                    if (dest > 255) return null;
+                    strategy.step(moveRes, state);
+                    prefix.add(Edits.constant(dest, hash));
+                    visited.add(pc + 1);
+                    pc += 2;
+                    continue;
+                }
+                pc++;
+                continue;
+            }
+
             boolean allowed = op.name.startsWith("const") && op != Opcode.CONST_CLASS
                     || CodeGraph.isMove(op)
-                    || op == Opcode.MOVE_RESULT;
+                    || op == Opcode.MOVE_RESULT
+                    || strategy.allowExtraPrefix(insn);
             if (op == Opcode.MOVE_RESULT
                     && (prefix.isEmpty() || !prefix.get(prefix.size() - 1).getOpcode().name.startsWith("invoke-"))) {
                 return null;
-            }
-            if (op == Opcode.SGET && insn instanceof ReferenceInstruction r && r.getReference() instanceof FieldReference f) {
-                allowed = model.fields().containsKey(Signatures.of(f));
-            }
-            if (CodeGraph.isStaticInvoke(op) && insn instanceof ReferenceInstruction r && r.getReference() instanceof MethodReference m) {
-                String sig = Signatures.of(m);
-                allowed = model.helpers().hashes().contains(sig) || model.helpers().guards().containsKey(sig);
             }
             if (integerPrefix && ComparisonDispatchers.isXor(op)) allowed = true;
 
@@ -141,16 +167,19 @@ final class DispatcherRecovery {
             if (integerValue != null) allowed = true;
             if (!allowed) return null;
 
-            if (op.canThrow() && !graph.protection(pc).equals(graph.protection(source))) {
-                notes.add("NP route retained: throwing instruction would change exception handlers");
+            boolean replacedWithConstant = integerValue != null && reg(insn) <= 255;
+            if (!replacedWithConstant && op.canThrow() && !graph.protection(pc).equals(graph.protection(source))) {
+                notes.add("dispatcher route retained: throwing instruction would change exception handlers");
                 return null;
             }
 
-            model.step(insn, state);
-            if (integerValue != null) {
-                prefix.add(Edits.constant(NpHelpers.reg(insn), integerValue));
-            } else if (integerPrefix && ComparisonDispatchers.isXor(op) && state.get(NpHelpers.reg(insn)) instanceof Integer value) {
-                prefix.add(Edits.constant(NpHelpers.reg(insn), value));
+            strategy.step(insn, state);
+            if (replacedWithConstant) {
+                prefix.add(Edits.constant(reg(insn), integerValue));
+            } else if (integerPrefix && ComparisonDispatchers.isXor(op)
+                    && reg(insn) <= 255
+                    && state.get(reg(insn)) instanceof Integer value) {
+                prefix.add(Edits.constant(reg(insn), value));
             } else {
                 prefix.add(Edits.copy(insn));
             }
@@ -159,10 +188,14 @@ final class DispatcherRecovery {
         return null;
     }
 
+    private static int reg(Instruction instruction) {
+        return ((OneRegisterInstruction) instruction).getRegisterA();
+    }
+
     private static Integer constantIntegerArithmetic(Instruction instruction, Constants state) {
         if (!instruction.getOpcode().name.contains("-int")) return null;
         Constants trial = state.copy();
-        return ConstantEvaluator.step(instruction, trial) && trial.get(NpHelpers.reg(instruction)) instanceof Integer value
+        return ConstantEvaluator.step(instruction, trial) && trial.get(reg(instruction)) instanceof Integer value
                 ? value : null;
     }
 }

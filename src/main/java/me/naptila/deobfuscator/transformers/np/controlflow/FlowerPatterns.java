@@ -3,6 +3,7 @@ package me.naptila.deobfuscator.transformers.np.controlflow;
 import java.util.HashSet;
 import java.util.Set;
 import me.naptila.deobfuscator.dex.CodeGraph;
+import me.naptila.deobfuscator.dex.ComparisonDispatchers;
 import me.naptila.deobfuscator.dex.RegisterLiveness;
 import me.naptila.deobfuscator.dex.Signatures;
 import me.naptila.deobfuscator.transformers.np.analysis.NpHelpers;

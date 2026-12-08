@@ -7,7 +7,7 @@ import me.naptila.deobfuscator.config.*;
 import me.naptila.deobfuscator.dex.*;
 import me.naptila.deobfuscator.io.DexFiles;
 import me.naptila.deobfuscator.transform.TransformerRegistry;
-import me.naptila.deobfuscator.transformers.np.controlflow.ComparisonDispatchers;
+import me.naptila.deobfuscator.dex.ComparisonDispatchers;
 import me.naptila.deobfuscator.transformers.np.controlflow.FlowerTransformer;
 import org.jf.dexlib2.*;
 import org.jf.dexlib2.builder.*;
@@ -442,7 +442,7 @@ public class NpComparisonDispatcherTest {
                         after.run(Signatures.of(method), "payload", state, 123L));
             method = copiedComparisons(copy, false, true);
             assertTrue(ComparisonDispatchers.find(
-                    new CodeGraph(method.getImplementation())).isEmpty());
+                    new CodeGraph(method.getImplementation())).comparisons().isEmpty());
             assertEquals(0, transform(Fixtures.dex(method), false).changedMethods());
         }
     }

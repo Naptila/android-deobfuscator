@@ -1,41 +1,38 @@
-package me.naptila.deobfuscator.transformers.np.controlflow;
+package me.naptila.deobfuscator.dex;
 
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import me.naptila.deobfuscator.dex.CodeGraph;
-import me.naptila.deobfuscator.dex.RegisterLiveness;
-import me.naptila.deobfuscator.dex.Signatures;
-import me.naptila.deobfuscator.transformers.np.analysis.NpHelpers;
-import me.naptila.deobfuscator.transformers.np.analysis.NpModel;
+import java.util.function.Predicate;
 import org.jf.dexlib2.Opcode;
 import org.jf.dexlib2.iface.instruction.Instruction;
 import org.jf.dexlib2.iface.instruction.OneRegisterInstruction;
-import org.jf.dexlib2.iface.instruction.ReferenceInstruction;
 import org.jf.dexlib2.iface.instruction.ThreeRegisterInstruction;
 import org.jf.dexlib2.iface.instruction.TwoRegisterInstruction;
-import org.jf.dexlib2.iface.reference.MethodReference;
 
 /** Recognizes bounded XOR, self-looping, and hash-fed comparison dispatchers. */
 public final class ComparisonDispatchers {
-    static final int PATH_LIMIT = 128;
+    public static final int PATH_LIMIT = 128;
 
     public record Match(Set<Integer> comparisons, Set<Integer> defaultExits) {}
 
     private ComparisonDispatchers() {}
 
-    public static Set<Integer> find(CodeGraph graph) {
-        return find(graph, null).comparisons();
+    public static Match find(CodeGraph graph) {
+        return find(graph, null);
     }
 
-    public static Match find(CodeGraph graph, NpModel model) {
+    public static Match find(CodeGraph graph, Predicate<Instruction> extraHashCall) {
         Set<Integer> result = new HashSet<>();
         Set<Integer> defaultExits = new HashSet<>();
         findXorChains(graph, result);
         findLoopingChains(graph, result);
-        if (model != null) findHashChains(graph, model, result, defaultExits);
+        Predicate<Instruction> isHash = extraHashCall == null
+                ? ConstantEvaluator::isStringHash
+                : insn -> ConstantEvaluator.isStringHash(insn) || extraHashCall.test(insn);
+        findHashChains(graph, isHash, result, defaultExits);
         return new Match(result, defaultExits);
     }
 
@@ -161,18 +158,14 @@ public final class ComparisonDispatchers {
         }
     }
 
-    private static void findHashChains(CodeGraph graph, NpModel model, Set<Integer> result, Set<Integer> defaultExits) {
+    private static void findHashChains(CodeGraph graph, Predicate<Instruction> isHashCall,
+                                       Set<Integer> result, Set<Integer> defaultExits) {
         for (int start = 0; start + 2 < graph.size(); start++) {
             Instruction invoke = graph.at(start);
-            if (!CodeGraph.isStaticInvoke(invoke.getOpcode())
-                    || !(invoke instanceof ReferenceInstruction r)
-                    || !(r.getReference() instanceof MethodReference method)
-                    || !model.helpers().hashes().contains(Signatures.of(method))) {
-                continue;
-            }
+            if (!isHashCall.test(invoke)) continue;
             Instruction moveRes = graph.at(start + 1);
             if (moveRes.getOpcode() != Opcode.MOVE_RESULT || graph.leaders().contains(start + 1)) continue;
-            int selector = NpHelpers.reg(moveRes);
+            int selector = ((OneRegisterInstruction) moveRes).getRegisterA();
             BitSet aliases = new BitSet(graph.registers());
             aliases.set(selector);
             List<Integer> comparisons = new ArrayList<>();
@@ -188,8 +181,20 @@ public final class ComparisonDispatchers {
                 if (op == Opcode.NOP) {
                     pc++;
                 } else if (isConstant(op) || CodeGraph.isMove(op) || op == Opcode.SGET) {
-                    if (RegisterLiveness.writes(insn).get(selector)) break;
+                    boolean selectorCopy = CodeGraph.isIntMove(op)
+                            && aliases.get(((TwoRegisterInstruction) insn).getRegisterB());
+                    if (RegisterLiveness.writes(insn).get(selector) && !selectorCopy) break;
                     aliases.andNot(RegisterLiveness.writes(insn));
+                    if (selectorCopy) aliases.set(((TwoRegisterInstruction) insn).getRegisterA());
+                    pc++;
+                } else if (comparisons.isEmpty() && isPureIntOp(op) && insn instanceof OneRegisterInstruction one) {
+                    int dst = one.getRegisterA();
+                    boolean touchesAlias = usesAny(insn, aliases);
+                    aliases.clear(dst);
+                    if (touchesAlias) {
+                        selector = dst;
+                        aliases.set(dst);
+                    }
                     pc++;
                 } else if (isAliasComparison(insn, aliases)) {
                     comparisons.add(pc);
@@ -211,6 +216,15 @@ public final class ComparisonDispatchers {
                 }
             }
         }
+    }
+
+    private static boolean usesAny(Instruction instruction, BitSet aliases) {
+        BitSet reads = RegisterLiveness.reads(instruction);
+        return reads.intersects(aliases);
+    }
+
+    static boolean isPureIntOp(Opcode op) {
+        return !op.canThrow() && op.setsRegister() && op.name.contains("-int");
     }
 
     private static boolean isAliasComparison(Instruction instruction, BitSet aliases) {
@@ -253,7 +267,7 @@ public final class ComparisonDispatchers {
         return true;
     }
 
-    static boolean isXor(Opcode op) {
+    public static boolean isXor(Opcode op) {
         return op == Opcode.XOR_INT || op == Opcode.XOR_INT_2ADDR || op == Opcode.XOR_INT_LIT8 || op == Opcode.XOR_INT_LIT16;
     }
 
