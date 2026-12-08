@@ -204,22 +204,41 @@ public final class NpCleanup extends NpTransformer implements DexFinalizer {
                 continue;
             }
 
-            total += BranchThreading.run(context);
-            total += SwitchDefaults.run(context);
-            total += SwitchDefaultEdges.run(context);
-            int handlers = HandlerEntries.run(context);
-            int regions = SharedConditionalRegions.run(context, true);
-            int literals = HandlerLiteralRegisters.run(context);
-            total += handlers + regions + literals;
+            boolean controlFlow = hasControlFlowEvidence(original, model);
+            int handlers = 0;
+            int regions = 0;
+            int literals = 0;
+            for (int iter = 0; iter < 16; iter++) {
+                int step = controlFlow ? BranchThreading.run(context) : BranchThreading.threadJumps(context);
+                step += SwitchDefaults.run(context);
+                step += SwitchDefaultEdges.run(context);
+                int h = HandlerEntries.run(context);
+                int r = SharedConditionalRegions.run(context, true);
+                int l = HandlerLiteralRegisters.run(context);
+                handlers += h;
+                regions += r;
+                literals += l;
+                step += h + r + l;
+                if (step == 0) break;
+                step += RedundantMoves.run(context);
+                total += step;
+            }
             // Finish dispatcher/region cleanup before changing its copy layout.
             // Early motion can hide the shared regions that still need specialization.
-            int copies = total == 0 ? ConditionalCopies.run(context) : 0;
-            total += copies;
+            int copies = 0;
+            if (total == 0) {
+                for (int iter = 0; iter < 8; iter++) {
+                    int c = ConditionalCopies.run(context);
+                    if (c == 0) break;
+                    copies += c;
+                    total += c;
+                }
+            }
             int constants = total == 0 ? ConditionalCopies.runLiterals(context) : 0;
             total += constants;
             int tails = total == 0 ? SpecializedTails.run(context) : 0;
             total += tails;
-            int layouts = total == 0 ? BlockLayout.run(context) : 0;
+            int layouts = total == 0 && controlFlow ? BlockLayout.run(context) : 0;
             total += layouts;
 
             List<String> notes = new ArrayList<>();
@@ -321,6 +340,29 @@ public final class NpCleanup extends NpTransformer implements DexFinalizer {
         return insn.getOpcode() == Opcode.SGET_OBJECT
                 && model.arrays().containsKey(Signatures.of(f))
                 && f.getDefiningClass().equals(caller);
+    }
+
+    private static boolean hasControlFlowEvidence(CodeGraph graph, NpModel model) {
+        if (!FlowerPatterns.find(graph, model).isEmpty()
+                || !ComparisonDispatchers.find(graph, model).comparisons().isEmpty()) {
+            return true;
+        }
+        for (int i = 0; i < graph.size(); i++) {
+            Instruction insn = graph.at(i);
+            Opcode op = insn.getOpcode();
+            if (CodeGraph.isStaticInvoke(op)
+                    && insn instanceof ReferenceInstruction ref && ref.getReference() instanceof MethodReference method) {
+                String sig = Signatures.of(method);
+                if (model.helpers().hashes().contains(sig) || model.helpers().guards().containsKey(sig)) {
+                    return true;
+                }
+            }
+            if (CodeGraph.isSwitch(op) && i + 1 < graph.size() && CodeGraph.isGoto(graph.at(i + 1).getOpcode())
+                    && graph.successors(i + 1).get(0) <= i) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static boolean hasDecoder(CodeGraph graph, NpModel model) {

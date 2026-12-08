@@ -714,4 +714,26 @@ public class DexControlFlowCleanupTest {
         var second = new Deobfuscator(TransformerRegistry.discover()).transform(result.dex(), specs, 10);
         assertEquals(0, second.changedMethods());
     }
+
+    @Test
+    public void npCleanupPreservesSharedReturnsWhenMethodHasNoNpControlFlowObfuscation() {
+        // Method only reads an NP guard field for numeric constant folding (no NP hash/guard/dispatcher):
+        // NpCleanup must NOT duplicate shared return-void targets across ordinary switch/branch exits.
+        var b = new MethodImplementationBuilder(3);
+        b.addInstruction(new BuilderInstruction21c(Opcode.SGET, 0, NpSynthetic.GUARD_FIELD));
+        b.addInstruction(new BuilderInstruction21t(Opcode.IF_EQZ, 2, b.getLabel("ret")));
+        Fixtures.integer(b, 1, 1);
+        Fixtures.go(b, "ret");
+        b.addLabel("ret");
+        b.addInstruction(new BuilderInstruction10x(Opcode.RETURN_VOID));
+        Method method = Fixtures.method("plainNumeric", List.of(new ImmutableMethodParameter("I", null, null)),
+                "V", b.getMethodImplementation());
+        DexFile input = Fixtures.npDex(method);
+        var res = new Deobfuscator(TransformerRegistry.discover()).transform(input,
+                List.of(new TransformerSpec("np.numbers")), 10);
+        assertEquals(0, res.failedMethods());
+        Method out = new DexContext(res.dex()).findMethod(Signatures.of(method)).orElseThrow();
+        assertEquals("Shared return-void must not be duplicated without NP control-flow evidence",
+                1, countOp(out, Opcode.RETURN_VOID));
+    }
 }
