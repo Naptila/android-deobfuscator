@@ -813,6 +813,93 @@ public class StringFogXorTest {
         assertEquals(0, new DexEngine(List.of(new PureStringDecryptTransformer(true)), 5).transform(result.dex()).changedMethods());
     }
 
+    @Test public void evalAliasedHighRegisterArraysDecryptsAccuratelyAndInvalidatesAllAliasesOnMutation() {
+        // Pure XOR decryptor: xor(byte[] data, byte[] key) -> new String(data ^ key, UTF-8)
+        var xorRef = new ImmutableMethodReference("Lsample/AliasDec;", "xor", List.of("[B", "[B"), "Ljava/lang/String;");
+        var unknownRef = new ImmutableMethodReference("Lsample/Ext;", "mutate", List.of("[B"), "V");
+        var xb = new MethodImplementationBuilder(8);
+        Fixtures.integer(xb, 0, 0);
+        xb.addInstruction(new BuilderInstruction12x(Opcode.ARRAY_LENGTH, 1, 6));
+        xb.addInstruction(new BuilderInstruction12x(Opcode.ARRAY_LENGTH, 2, 7));
+        xb.addLabel("loop");
+        xb.addInstruction(new BuilderInstruction22t(Opcode.IF_GE, 0, 1, xb.getLabel("done")));
+        xb.addInstruction(new BuilderInstruction23x(Opcode.AGET_BYTE, 3, 6, 0));
+        xb.addInstruction(new BuilderInstruction23x(Opcode.REM_INT, 4, 0, 2));
+        xb.addInstruction(new BuilderInstruction23x(Opcode.AGET_BYTE, 5, 7, 4));
+        xb.addInstruction(new BuilderInstruction12x(Opcode.XOR_INT_2ADDR, 3, 5));
+        xb.addInstruction(new BuilderInstruction23x(Opcode.APUT_BYTE, 3, 6, 0));
+        xb.addInstruction(new BuilderInstruction22b(Opcode.ADD_INT_LIT8, 0, 0, 1));
+        Fixtures.go(xb, "loop");
+        xb.addLabel("done");
+        xb.addInstruction(new BuilderInstruction21c(Opcode.NEW_INSTANCE, 3, new ImmutableTypeReference("Ljava/lang/String;")));
+        xb.addInstruction(new BuilderInstruction21c(Opcode.SGET_OBJECT, 4,
+                new ImmutableFieldReference("Ljava/nio/charset/StandardCharsets;", "UTF_8", "Ljava/nio/charset/Charset;")));
+        xb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_DIRECT, 3, 3, 6, 4, 0, 0,
+                new ImmutableMethodReference("Ljava/lang/String;", "<init>", List.of("[B", "Ljava/nio/charset/Charset;"), "V")));
+        xb.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 3));
+        Method xorMethod = proxyMethod("Lsample/AliasDec;", "xor", List.of("[B", "[B"), "Ljava/lang/String;", xb.getMethodImplementation());
+
+        byte[] key = {0x5a, 0x33};
+        byte[] enc = "OK!".getBytes(StandardCharsets.UTF_8);
+        for (int i = 0; i < enc.length; i++) enc[i] ^= key[i % key.length];
+
+        // Positive case: new-array v0 -> move-object/from16 v20, v0 -> fill-array-data v20 -> invoke xor(v0, v1)
+        var ok = new MethodImplementationBuilder(24);
+        Fixtures.integer(ok, 0, enc.length);
+        ok.addInstruction(new BuilderInstruction22c(Opcode.NEW_ARRAY, 0, 0, new ImmutableTypeReference("[B")));
+        ok.addInstruction(new BuilderInstruction22x(Opcode.MOVE_OBJECT_FROM16, 20, 0));
+        ok.addInstruction(new BuilderInstruction31t(Opcode.FILL_ARRAY_DATA, 20, ok.getLabel("d")));
+        Fixtures.integer(ok, 1, key.length);
+        ok.addInstruction(new BuilderInstruction22c(Opcode.NEW_ARRAY, 1, 1, new ImmutableTypeReference("[B")));
+        ok.addInstruction(new BuilderInstruction22x(Opcode.MOVE_OBJECT_FROM16, 21, 1));
+        ok.addInstruction(new BuilderInstruction31t(Opcode.FILL_ARRAY_DATA, 21, ok.getLabel("k")));
+        ok.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 2, 0, 1, 0, 0, 0, xorRef));
+        ok.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 2));
+        ok.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 2));
+        ok.addLabel("d");
+        List<Number> dl = new ArrayList<>(); for (byte x : enc) dl.add(x);
+        ok.addInstruction(new BuilderArrayPayload(1, dl));
+        ok.addLabel("k");
+        List<Number> kl = new ArrayList<>(); for (byte x : key) kl.add(x);
+        ok.addInstruction(new BuilderArrayPayload(1, kl));
+        Method okCaller = proxyMethod("Lsample/AliasCaller;", "ok", List.of(), "Ljava/lang/String;", ok.getMethodImplementation());
+
+        // Negative soundness case: alias v20 passed to unknown call before xor(v0, v1) must invalidate v0 too
+        var bad = new MethodImplementationBuilder(24);
+        Fixtures.integer(bad, 0, enc.length);
+        bad.addInstruction(new BuilderInstruction22c(Opcode.NEW_ARRAY, 0, 0, new ImmutableTypeReference("[B")));
+        bad.addInstruction(new BuilderInstruction22x(Opcode.MOVE_OBJECT_FROM16, 20, 0));
+        bad.addInstruction(new BuilderInstruction31t(Opcode.FILL_ARRAY_DATA, 20, bad.getLabel("d")));
+        bad.addInstruction(new BuilderInstruction3rc(Opcode.INVOKE_STATIC_RANGE, 20, 1, unknownRef));
+        Fixtures.integer(bad, 1, key.length);
+        bad.addInstruction(new BuilderInstruction22c(Opcode.NEW_ARRAY, 1, 1, new ImmutableTypeReference("[B")));
+        bad.addInstruction(new BuilderInstruction31t(Opcode.FILL_ARRAY_DATA, 1, bad.getLabel("k")));
+        bad.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 2, 0, 1, 0, 0, 0, xorRef));
+        bad.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 2));
+        bad.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 2));
+        bad.addLabel("d");
+        bad.addInstruction(new BuilderArrayPayload(1, dl));
+        bad.addLabel("k");
+        bad.addInstruction(new BuilderArrayPayload(1, kl));
+        Method badCaller = proxyMethod("Lsample/AliasCaller;", "mutated", List.of(), "Ljava/lang/String;", bad.getMethodImplementation());
+
+        DexFile dex = new ImmutableDexFile(Opcodes.forApi(28), List.of(
+                proxyClass("Lsample/AliasDec;", List.of(xorMethod)),
+                proxyClass("Lsample/AliasCaller;", List.of(okCaller, badCaller))));
+        var res = new DexEngine(List.of(new PureStringDecryptTransformer(true)), 5).transform(dex);
+        assertEquals(0, res.failedMethods());
+        DexContext out = new DexContext(res.dex());
+        Method okOut = out.methods().get(Signatures.of(okCaller));
+        assertEquals(List.of("OK!"), constStrings(okOut));
+        assertEquals(0, staticInvokeCount(okOut));
+        for (var insn : okOut.getImplementation().getInstructions()) {
+            assertNotEquals("Dead aliased byte[] allocation must be removed", Opcode.NEW_ARRAY, insn.getOpcode());
+        }
+        Method badOut = out.methods().get(Signatures.of(badCaller));
+        assertEquals("Mutated alias must prevent unsound decryption", List.of(), constStrings(badOut));
+        assertEquals(2, staticInvokeCount(badOut));
+    }
+
     private static Method evalCaller(String name, MethodReference target, byte[] data, byte[] key, boolean keepArgLive) {
         var b = new MethodImplementationBuilder(5);
         Fixtures.integer(b, 0, data.length);

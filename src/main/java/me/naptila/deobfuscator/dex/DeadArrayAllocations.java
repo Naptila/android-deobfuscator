@@ -60,50 +60,72 @@ public final class DeadArrayAllocations {
             return null;
         }
         int reg = two.getRegisterA();
-        if (liveInHandlers(graph, live, alloc, reg)) return null;
+        BitSet aliases = new BitSet(graph.registers());
+        aliases.set(reg);
+        if (anyLiveInHandlers(graph, live, alloc, aliases)) return null;
 
         BitSet region = new BitSet();
         region.set(alloc);
-        if (!live.liveAfter(alloc, reg)) return region;
+        if (!anyLiveAfter(live, alloc, aliases)) return region;
 
         for (int j = alloc + 1; j < graph.size(); j++) {
             if (graph.leaders().contains(j)) {
-                return live.liveBefore(j, reg) ? null : region;
+                return anyLiveBefore(live, j, aliases) ? null : region;
             }
             Instruction cur = graph.at(j);
             Opcode op = cur.getOpcode();
-            if (op == Opcode.FILL_ARRAY_DATA && ((OneRegisterInstruction) cur).getRegisterA() == reg) {
+            if (CodeGraph.isObjectMove(op)) {
+                var move = (TwoRegisterInstruction) cur;
+                int dst = move.getRegisterA();
+                int src = move.getRegisterB();
+                if (aliases.get(src)) {
+                    aliases.set(dst);
+                    if (anyLiveInHandlers(graph, live, j, aliases)) return null;
+                    region.set(j);
+                    if (!anyLiveAfter(live, j, aliases)) return region;
+                    continue;
+                }
+                if (aliases.get(dst)) {
+                    if (anyLiveInHandlers(graph, live, j, aliases)) return null;
+                    aliases.clear(dst);
+                    if (aliases.isEmpty() || !anyLiveAfter(live, j, aliases)) return region;
+                    continue;
+                }
+            }
+            if (op == Opcode.FILL_ARRAY_DATA && aliases.get(((OneRegisterInstruction) cur).getRegisterA())) {
                 int payloadIdx = graph.index(graph.address(j) + ((OffsetInstruction) cur).getCodeOffset());
                 if (!(graph.at(payloadIdx) instanceof ArrayPayload payload)
                         || payload.getArrayElements().size() > len) {
                     return null;
                 }
-                if (liveInHandlers(graph, live, j, reg)) return null;
+                if (anyLiveInHandlers(graph, live, j, aliases)) return null;
                 region.set(j);
-                if (!live.liveAfter(j, reg)) return region;
+                if (!anyLiveAfter(live, j, aliases)) return region;
                 continue;
             }
-            if (isPrimitiveAput(op) && ((ThreeRegisterInstruction) cur).getRegisterB() == reg) {
+            if (isPrimitiveAput(op) && aliases.get(((ThreeRegisterInstruction) cur).getRegisterB())) {
                 var t = (ThreeRegisterInstruction) cur;
-                if (t.getRegisterA() == reg || t.getRegisterC() == reg) return null;
+                if (aliases.get(t.getRegisterA()) || aliases.get(t.getRegisterC())) return null;
                 Constants cState = constants.before(j);
                 if (cState == null || !(cState.get(t.getRegisterC()) instanceof Integer idx)
                         || idx < 0 || idx >= len) {
                     return null;
                 }
-                if (liveInHandlers(graph, live, j, reg)) return null;
+                if (anyLiveInHandlers(graph, live, j, aliases)) return null;
                 region.set(j);
-                if (!live.liveAfter(j, reg)) return region;
+                if (!anyLiveAfter(live, j, aliases)) return region;
                 continue;
             }
-            if (RegisterLiveness.reads(cur).get(reg)) return null;
-            if (liveInHandlers(graph, live, j, reg)) return null;
-            if (RegisterLiveness.writes(cur).get(reg)) {
-                return region;
+            if (RegisterLiveness.reads(cur).intersects(aliases)) return null;
+            if (anyLiveInHandlers(graph, live, j, aliases)) return null;
+            BitSet writes = RegisterLiveness.writes(cur);
+            if (writes.intersects(aliases)) {
+                aliases.andNot(writes);
+                if (aliases.isEmpty() || !anyLiveAfter(live, j, aliases)) return region;
             }
             if (!op.canContinue() || CodeGraph.isGoto(op) || CodeGraph.isIf(op) || CodeGraph.isSwitch(op)) {
                 for (int succ : graph.successors(j)) {
-                    if (live.liveBefore(succ, reg)) return null;
+                    if (anyLiveBefore(live, succ, aliases)) return null;
                 }
                 return region;
             }
@@ -111,9 +133,23 @@ public final class DeadArrayAllocations {
         return region;
     }
 
-    private static boolean liveInHandlers(CodeGraph graph, RegisterLiveness live, int index, int reg) {
+    private static boolean anyLiveAfter(RegisterLiveness live, int index, BitSet regs) {
+        for (int r = regs.nextSetBit(0); r >= 0; r = regs.nextSetBit(r + 1)) {
+            if (live.liveAfter(index, r)) return true;
+        }
+        return false;
+    }
+
+    private static boolean anyLiveBefore(RegisterLiveness live, int index, BitSet regs) {
+        for (int r = regs.nextSetBit(0); r >= 0; r = regs.nextSetBit(r + 1)) {
+            if (live.liveBefore(index, r)) return true;
+        }
+        return false;
+    }
+
+    private static boolean anyLiveInHandlers(CodeGraph graph, RegisterLiveness live, int index, BitSet regs) {
         for (int handler : graph.handlers(index)) {
-            if (live.liveBefore(handler, reg)) return true;
+            if (anyLiveBefore(live, handler, regs)) return true;
         }
         return false;
     }

@@ -51,12 +51,12 @@ public final class PureStringDecryptTransformer implements DexPass {
     private static final class TrackedArray {
         final String type;
         final Object value;
-        boolean freshLocal;
+        boolean escaped;
 
-        TrackedArray(String type, Object value, boolean freshLocal) {
+        TrackedArray(String type, Object value, boolean escaped) {
             this.type = type;
             this.value = value;
-            this.freshLocal = freshLocal;
+            this.escaped = escaped;
         }
     }
 
@@ -191,9 +191,18 @@ public final class PureStringDecryptTransformer implements DexPass {
             regPos += (pt.equals("J") || pt.equals("D")) ? 2 : 1;
             if (!res.mutatedArgs().get(p)) continue;
             TrackedArray ta = arrays.get(reg);
-            if (ta == null || !ta.freshLocal || live.liveAfter(invokeIndex, reg)) return false;
+            if (ta == null || ta.escaped) return false;
+            for (var entry : arrays.entrySet()) {
+                if (entry.getValue() == ta && live.liveAfter(invokeIndex, entry.getKey())) return false;
+            }
         }
         return true;
+    }
+
+    private static void invalidateAllAliases(Map<Integer, TrackedArray> arrays, TrackedArray target) {
+        if (target == null) return;
+        target.escaped = true;
+        arrays.entrySet().removeIf(e -> e.getValue() == target);
     }
 
     private void updateTrackedArrays(CodeGraph graph, int index, Instruction insn, Constants state,
@@ -208,35 +217,34 @@ public final class PureStringDecryptTransformer implements DexPass {
                 if (!(state.get(t.getRegisterB()) instanceof Integer len) || len < 0 || len > MAX_LOCAL_ARRAY_LEN) return;
                 String type = ((TypeReference) ((ReferenceInstruction) insn).getReference()).getType();
                 Object allocated = allocateLocalArray(type, len);
-                if (allocated != null) arrays.put(t.getRegisterA(), new TrackedArray(type, allocated, true));
+                if (allocated != null) arrays.put(t.getRegisterA(), new TrackedArray(type, allocated, false));
             }
             case FILL_ARRAY_DATA -> {
                 int r = ((OneRegisterInstruction) insn).getRegisterA();
                 TrackedArray ta = arrays.get(r);
-                if (ta == null || !ta.freshLocal) {
-                    arrays.remove(r);
+                if (ta == null || ta.escaped) {
+                    invalidateAllAliases(arrays, ta);
                     return;
                 }
                 int payloadIdx = graph.index(graph.address(index) + ((OffsetInstruction) insn).getCodeOffset());
                 if (!(graph.at(payloadIdx) instanceof ArrayPayload payload) || !fillLocalArray(ta.value, payload)) {
-                    arrays.remove(r);
+                    invalidateAllAliases(arrays, ta);
                 }
             }
             case APUT_BYTE, APUT_CHAR, APUT_SHORT, APUT, APUT_BOOLEAN -> {
                 var t = (ThreeRegisterInstruction) insn;
                 TrackedArray ta = arrays.get(t.getRegisterB());
-                if (ta == null || !ta.freshLocal || state == null
+                if (ta == null || ta.escaped || state == null
                         || !(state.get(t.getRegisterC()) instanceof Integer idx)
                         || !(state.get(t.getRegisterA()) instanceof Integer val)
                         || !putLocalArray(op, ta.value, idx, val)) {
-                    arrays.remove(t.getRegisterB());
+                    invalidateAllAliases(arrays, ta);
                 }
             }
             case MOVE_OBJECT, MOVE_OBJECT_FROM16, MOVE_OBJECT_16 -> {
                 var t = (TwoRegisterInstruction) insn;
                 TrackedArray src = arrays.get(t.getRegisterB());
                 if (src != null) {
-                    src.freshLocal = false;
                     arrays.put(t.getRegisterA(), src);
                 } else {
                     arrays.remove(t.getRegisterA());
@@ -248,7 +256,7 @@ public final class PureStringDecryptTransformer implements DexPass {
                 FieldReference ref = (FieldReference) ((ReferenceInstruction) insn).getReference();
                 if (ref.getType().startsWith("[")) {
                     interpreter.staticFieldValue(ref).ifPresent(val ->
-                            arrays.put(r, new TrackedArray(ref.getType(), val, false)));
+                            arrays.put(r, new TrackedArray(ref.getType(), val, true)));
                 }
             }
             default -> {
@@ -258,8 +266,11 @@ public final class PureStringDecryptTransformer implements DexPass {
                     for (int r = reads.nextSetBit(0); r >= 0; r = reads.nextSetBit(r + 1)) {
                         TrackedArray ta = arrays.get(r);
                         if (ta != null) {
-                            ta.freshLocal = false;
-                            if (op.name.startsWith("invoke")) arrays.remove(r);
+                            if (op.name.startsWith("invoke")) {
+                                invalidateAllAliases(arrays, ta);
+                            } else {
+                                ta.escaped = true;
+                            }
                         }
                     }
                 }
