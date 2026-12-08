@@ -15,11 +15,12 @@ public final class FlowerTransformer extends NpTransformer {
 
     @Override
     public PassResult run(MethodContext context) {
-        Set<Integer> switches = FlowerPatterns.find(context.graph(), model);
-        Set<Integer> comparisons = ComparisonDispatchers.find(context.graph());
-        return switches.isEmpty() && comparisons.isEmpty()
+        var graph = context.graph();
+        Set<Integer> switches = FlowerPatterns.find(graph, model);
+        var match = ComparisonDispatchers.find(graph, model);
+        return switches.isEmpty() && match.comparisons().isEmpty()
                 ? PassResult.unchanged()
-                : new DispatcherRecovery(model, true, true).run(context, switches, comparisons);
+                : new DispatcherRecovery(model, true, true).run(context, switches, match.comparisons(), match.defaultExits());
     }
 
     public static final class Provider extends NpTransformer.Provider {

@@ -446,4 +446,57 @@ public class NpComparisonDispatcherTest {
             assertEquals(0, transform(Fixtures.dex(method), false).changedMethods());
         }
     }
+
+    @Test public void recoversSelfLoopingAndHashFedComparisonDispatchers() {
+        // 1. Self-looping if-eq chain (no XOR in header)
+        var lb = new MethodImplementationBuilder(4);
+        Fixtures.integer(lb, 0, 101);
+        lb.addLabel("hdr");
+        Fixtures.integer(lb, 1, 101);
+        lb.addInstruction(new BuilderInstruction22t(Opcode.IF_EQ, 0, 1, lb.getLabel("step1")));
+        Fixtures.integer(lb, 1, 202);
+        lb.addInstruction(new BuilderInstruction22t(Opcode.IF_EQ, 0, 1, lb.getLabel("done")));
+        Fixtures.go(lb, "hdr");
+        lb.addLabel("step1");
+        lb.addInstruction(new BuilderInstruction22b(Opcode.ADD_INT_LIT8, 2, 3, 7));
+        Fixtures.integer(lb, 0, 202);
+        Fixtures.go(lb, "hdr");
+        lb.addLabel("done");
+        lb.addInstruction(new BuilderInstruction11x(Opcode.RETURN, 2));
+        Method loopChain = Fixtures.method("loopChain", List.of(new ImmutableMethodParameter("I", Set.of(), null)),
+                "I", lb.getMethodImplementation());
+        DexFile loopDex = Fixtures.npDex(loopChain);
+        var loopRes = transform(loopDex, true);
+        Method loopOut = new DexContext(loopRes.dex()).methods().get(Signatures.of(loopChain));
+        assertEquals(0, count(loopOut, Opcode.IF_EQ));
+        assertEquals(17, new NpNumericInterpreter(loopRes.dex()).run(Signatures.of(loopChain), 10));
+
+        // 2. Hash-fed if-eq chain with default fallthrough case
+        var hb = new MethodImplementationBuilder(5);
+        Fixtures.string(hb, 0, "first");
+        hb.addLabel("top");
+        hb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 1, 0, 0, 0, 0, 0, Fixtures.NP_HASH));
+        hb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT, 1));
+        Fixtures.integer(hb, 2, "second".hashCode());
+        hb.addInstruction(new BuilderInstruction22t(Opcode.IF_EQ, 1, 2, hb.getLabel("second")));
+        Fixtures.integer(hb, 2, "exit".hashCode());
+        hb.addInstruction(new BuilderInstruction22t(Opcode.IF_EQ, 1, 2, hb.getLabel("exit")));
+        // Default fallthrough is the "first" case
+        hb.addInstruction(new BuilderInstruction22b(Opcode.ADD_INT_LIT8, 3, 4, 3));
+        Fixtures.string(hb, 0, "second");
+        Fixtures.go(hb, "top");
+        hb.addLabel("second");
+        hb.addInstruction(new BuilderInstruction22b(Opcode.MUL_INT_LIT8, 3, 3, 2));
+        Fixtures.string(hb, 0, "exit");
+        Fixtures.go(hb, "top");
+        hb.addLabel("exit");
+        hb.addInstruction(new BuilderInstruction11x(Opcode.RETURN, 3));
+        Method hashChain = Fixtures.method("hashChain", List.of(new ImmutableMethodParameter("I", Set.of(), null)),
+                "I", hb.getMethodImplementation());
+        DexFile hashDex = Fixtures.npDex(hashChain);
+        var hashRes = transform(hashDex, true);
+        Method hashOut = new DexContext(hashRes.dex()).methods().get(Signatures.of(hashChain));
+        assertEquals(0, count(hashOut, Opcode.IF_EQ));
+        assertEquals(26, new NpNumericInterpreter(hashRes.dex()).run(Signatures.of(hashChain), 10));
+    }
 }

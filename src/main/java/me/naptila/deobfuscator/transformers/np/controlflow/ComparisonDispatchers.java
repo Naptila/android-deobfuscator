@@ -7,20 +7,39 @@ import java.util.List;
 import java.util.Set;
 import me.naptila.deobfuscator.dex.CodeGraph;
 import me.naptila.deobfuscator.dex.RegisterLiveness;
+import me.naptila.deobfuscator.dex.Signatures;
+import me.naptila.deobfuscator.transformers.np.analysis.NpHelpers;
+import me.naptila.deobfuscator.transformers.np.analysis.NpModel;
 import org.jf.dexlib2.Opcode;
 import org.jf.dexlib2.iface.instruction.Instruction;
 import org.jf.dexlib2.iface.instruction.OneRegisterInstruction;
+import org.jf.dexlib2.iface.instruction.ReferenceInstruction;
 import org.jf.dexlib2.iface.instruction.ThreeRegisterInstruction;
 import org.jf.dexlib2.iface.instruction.TwoRegisterInstruction;
+import org.jf.dexlib2.iface.reference.MethodReference;
 
-/** Recognizes bounded XOR comparison dispatchers, including rotated chains and state-copy backedges. */
+/** Recognizes bounded XOR, self-looping, and hash-fed comparison dispatchers. */
 public final class ComparisonDispatchers {
     static final int PATH_LIMIT = 128;
+
+    public record Match(Set<Integer> comparisons, Set<Integer> defaultExits) {}
 
     private ComparisonDispatchers() {}
 
     public static Set<Integer> find(CodeGraph graph) {
+        return find(graph, null).comparisons();
+    }
+
+    public static Match find(CodeGraph graph, NpModel model) {
         Set<Integer> result = new HashSet<>();
+        Set<Integer> defaultExits = new HashSet<>();
+        findXorChains(graph, result);
+        findLoopingChains(graph, result);
+        if (model != null) findHashChains(graph, model, result, defaultExits);
+        return new Match(result, defaultExits);
+    }
+
+    private static void findXorChains(CodeGraph graph, Set<Integer> result) {
         for (int start = 0; start < graph.size(); start++) {
             if (!isXor(graph.at(start).getOpcode())) continue;
             int selector = ((OneRegisterInstruction) graph.at(start)).getRegisterA();
@@ -82,7 +101,116 @@ public final class ComparisonDispatchers {
                 result.addAll(comparisons);
             }
         }
-        return result;
+    }
+
+    private static void findLoopingChains(CodeGraph graph, Set<Integer> result) {
+        for (int start : graph.leaders()) {
+            // Find the first if-eq/if-eqz along a pure header prefix from start to identify selector candidates.
+            int probe = start;
+            int probeBudget = 0;
+            Set<Integer> seen = new HashSet<>();
+            Instruction firstCmp = null;
+            while (probe < graph.size() && probeBudget++ < 16 && seen.add(probe)) {
+                Instruction insn = graph.at(probe);
+                Opcode op = insn.getOpcode();
+                if (op == Opcode.IF_EQ || op == Opcode.IF_EQZ) {
+                    firstCmp = insn;
+                    break;
+                }
+                if (op == Opcode.NOP || isConstant(op) || CodeGraph.isMove(op) || op == Opcode.SGET) {
+                    probe++;
+                } else {
+                    break;
+                }
+            }
+            if (firstCmp == null) continue;
+            int[] candidates = firstCmp instanceof TwoRegisterInstruction two
+                    ? new int[] {two.getRegisterA(), two.getRegisterB()}
+                    : new int[] {((OneRegisterInstruction) firstCmp).getRegisterA()};
+            for (int selector : candidates) {
+                BitSet aliases = new BitSet(graph.registers());
+                aliases.set(selector);
+                List<Integer> comparisons = new ArrayList<>();
+                Set<Integer> path = new HashSet<>();
+                int pc = start;
+                int budget = 0;
+                while (pc < graph.size() && budget++ < PATH_LIMIT && path.add(pc)) {
+                    Instruction insn = graph.at(pc);
+                    Opcode op = insn.getOpcode();
+                    if (op == Opcode.NOP) {
+                        pc++;
+                    } else if (isConstant(op) || CodeGraph.isMove(op) || op == Opcode.SGET) {
+                        if (RegisterLiveness.writes(insn).get(selector)) break;
+                        aliases.andNot(RegisterLiveness.writes(insn));
+                        pc++;
+                    } else if (isAliasComparison(insn, aliases)) {
+                        comparisons.add(pc);
+                        pc++;
+                    } else if (CodeGraph.isGoto(op)) {
+                        int back = graph.successors(pc).get(0);
+                        if (back == start && comparisons.size() >= 2
+                                && comparisons.stream().noneMatch(b -> path.contains(graph.successors(b).get(0)))) {
+                            result.addAll(comparisons);
+                        }
+                        break;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    private static void findHashChains(CodeGraph graph, NpModel model, Set<Integer> result, Set<Integer> defaultExits) {
+        for (int start = 0; start + 2 < graph.size(); start++) {
+            Instruction invoke = graph.at(start);
+            if (!CodeGraph.isStaticInvoke(invoke.getOpcode())
+                    || !(invoke instanceof ReferenceInstruction r)
+                    || !(r.getReference() instanceof MethodReference method)
+                    || !model.helpers().hashes().contains(Signatures.of(method))) {
+                continue;
+            }
+            Instruction moveRes = graph.at(start + 1);
+            if (moveRes.getOpcode() != Opcode.MOVE_RESULT || graph.leaders().contains(start + 1)) continue;
+            int selector = NpHelpers.reg(moveRes);
+            BitSet aliases = new BitSet(graph.registers());
+            aliases.set(selector);
+            List<Integer> comparisons = new ArrayList<>();
+            Set<Integer> path = new HashSet<>();
+            path.add(start);
+            path.add(start + 1);
+            int pc = start + 2;
+            int budget = 0;
+            boolean looped = false;
+            while (pc < graph.size() && budget++ < PATH_LIMIT && path.add(pc)) {
+                Instruction insn = graph.at(pc);
+                Opcode op = insn.getOpcode();
+                if (op == Opcode.NOP) {
+                    pc++;
+                } else if (isConstant(op) || CodeGraph.isMove(op) || op == Opcode.SGET) {
+                    if (RegisterLiveness.writes(insn).get(selector)) break;
+                    aliases.andNot(RegisterLiveness.writes(insn));
+                    pc++;
+                } else if (isAliasComparison(insn, aliases)) {
+                    comparisons.add(pc);
+                    pc++;
+                } else if (CodeGraph.isGoto(op)) {
+                    int back = graph.successors(pc).get(0);
+                    if (back == start) looped = true;
+                    break;
+                } else {
+                    break;
+                }
+            }
+            if (comparisons.size() >= 2
+                    && comparisons.stream().noneMatch(b -> path.contains(graph.successors(b).get(0)))) {
+                result.addAll(comparisons);
+                int last = comparisons.get(comparisons.size() - 1);
+                if (!looped && last + 1 < graph.size()) {
+                    defaultExits.add(last + 1);
+                }
+            }
+        }
     }
 
     private static boolean isAliasComparison(Instruction instruction, BitSet aliases) {

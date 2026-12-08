@@ -39,6 +39,10 @@ final class DispatcherRecovery {
     }
 
     PassResult run(MethodContext context, Set<Integer> dispatchers, Set<Integer> comparisons) {
+        return run(context, dispatchers, comparisons, Set.of());
+    }
+
+    PassResult run(MethodContext context, Set<Integer> dispatchers, Set<Integer> comparisons, Set<Integer> defaultExits) {
         CodeGraph graph = context.graph();
         ConstantAnalysis facts = model.analyze(graph);
         List<Edits.Edit> edits = new ArrayList<>();
@@ -55,7 +59,7 @@ final class DispatcherRecovery {
             if (state == null) continue;
 
             model.step(insn, state);
-            List<BuilderInstruction> route = specialize(context, graph, source, target, dispatchers, comparisons, state, notes);
+            List<BuilderInstruction> route = specialize(context, graph, source, target, dispatchers, comparisons, defaultExits, state, notes);
             if (route == null) {
                 if (dispatchers.contains(target)) unresolved++;
             } else {
@@ -70,15 +74,21 @@ final class DispatcherRecovery {
 
     private List<BuilderInstruction> specialize(MethodContext context, CodeGraph graph, int source, int start,
                                                 Set<Integer> dispatchers, Set<Integer> comparisons,
-                                                Constants state, Set<String> notes) {
+                                                Set<Integer> defaultExits, Constants state, Set<String> notes) {
         List<BuilderInstruction> prefix = new ArrayList<>();
         Set<Integer> visited = new HashSet<>();
         int pc = start;
+        boolean passedComparison = false;
 
         for (int budget = 0; budget < ComparisonDispatchers.PATH_LIMIT && pc < graph.size() && visited.add(pc); budget++) {
+            if (passedComparison && allowDefault && defaultExits.contains(pc)) {
+                prefix.add(Edits.jump(context.code(), pc));
+                return prefix;
+            }
             Instruction insn = graph.at(pc);
             Opcode op = insn.getOpcode();
             if (comparisons.contains(pc)) {
+                passedComparison = true;
                 Boolean take = ConstantBranches.decision(insn, state);
                 if (take == null) return null;
                 if (take) {

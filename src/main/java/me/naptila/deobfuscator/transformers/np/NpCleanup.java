@@ -85,7 +85,7 @@ public final class NpCleanup extends NpTransformer implements DexFinalizer {
         }
         CodeGraph original = context.originalGraph();
         if (!applies(context, original) && !model.stringGetters().containsKey(Signatures.of(context.original()))
-                && FlowerPatterns.find(original, model).isEmpty() && ComparisonDispatchers.find(original).isEmpty()) {
+                && FlowerPatterns.find(original, model).isEmpty() && ComparisonDispatchers.find(original, model).comparisons().isEmpty()) {
             // Optimization can rearrange ordinary short-circuit and switch edges
             // without adding a helper reference to the affected business method.
             // These layout rules need no helper-derived value or deletion proof.
