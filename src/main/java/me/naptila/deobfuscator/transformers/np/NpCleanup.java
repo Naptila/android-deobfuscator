@@ -227,11 +227,13 @@ public final class NpCleanup extends NpTransformer implements DexFinalizer {
             // Early motion can hide the shared regions that still need specialization.
             int copies = 0;
             if (total == 0) {
-                for (int iter = 0; iter < 8; iter++) {
+                for (int iter = 0; iter < 16; iter++) {
                     int c = ConditionalCopies.run(context);
                     if (c == 0) break;
                     copies += c;
                     total += c;
+                    total += RedundantMoves.run(context);
+                    total += controlFlow ? BranchThreading.run(context) : BranchThreading.threadJumps(context);
                 }
             }
             int constants = total == 0 ? ConditionalCopies.runLiterals(context) : 0;

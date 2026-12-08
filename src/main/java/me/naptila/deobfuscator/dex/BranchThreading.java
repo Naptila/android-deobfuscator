@@ -39,6 +39,12 @@ public final class BranchThreading {
             Opcode op = instruction.getOpcode();
             if (CodeGraph.isGoto(op) || CodeGraph.isIf(op)) {
                 int old = graph.index(graph.address(i) + ((OffsetInstruction) instruction).getCodeOffset());
+                // Preserve jumps into a switch's fallthrough default trampoline during non-duplicating
+                // threading so decompiler switch-region recovery keeps its shared default join.
+                if (!duplicateTails && old > 0 && CodeGraph.isSwitch(graph.at(old - 1).getOpcode())
+                        && CodeGraph.isGoto(graph.at(old).getOpcode())) {
+                    continue;
+                }
                 int target = target(graph, old);
                 // Dispatch recovery can leave a condition alone at the end of
                 // the method. Bring a uniquely entered forward test back to its

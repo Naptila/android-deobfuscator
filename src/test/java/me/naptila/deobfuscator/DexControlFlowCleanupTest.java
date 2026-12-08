@@ -735,5 +735,21 @@ public class DexControlFlowCleanupTest {
         Method out = new DexContext(res.dex()).findMethod(Signatures.of(method)).orElseThrow();
         assertEquals("Shared return-void must not be duplicated without NP control-flow evidence",
                 1, countOp(out, Opcode.RETURN_VOID));
+
+        // BranchThreading.threadJumps must preserve goto edges into a switch's fallthrough default goto
+        var sb = new MethodImplementationBuilder(2);
+        sb.addInstruction(new BuilderInstruction31t(Opcode.SPARSE_SWITCH, 1, sb.getLabel("spay")));
+        sb.addLabel("def");
+        Fixtures.go(sb, "exit");
+        sb.addLabel("case0");
+        Fixtures.integer(sb, 0, 1);
+        Fixtures.go(sb, "def");
+        sb.addLabel("exit");
+        sb.addInstruction(new BuilderInstruction10x(Opcode.RETURN_VOID));
+        sb.addLabel("spay");
+        sb.addInstruction(new BuilderSparseSwitchPayload(List.of(new SwitchLabelElement(0, sb.getLabel("case0")))));
+        var sctx = new MethodContext(Fixtures.method("switchDef",
+                List.of(new ImmutableMethodParameter("I", null, null)), "V", sb.getMethodImplementation()));
+        assertEquals(0, BranchThreading.threadJumps(sctx));
     }
 }
