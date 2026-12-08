@@ -1156,6 +1156,45 @@ public class StringFogXorTest {
         assertTrue(liveCtx.methods().containsKey(Signatures.of(pubDecode)));
         assertTrue(liveCtx.fields().containsKey(Signatures.of(pubField)));
         assertTrue(liveCtx.methods().containsKey(Signatures.of(pureClinit)));
+
+        // 4. Counterexample: a business method that merely calls a decryptor inside branches/StringBuilder
+        // must NOT be folded at its own callers or deleted under assumeClosedWorld=true; only its inner
+        // decryptor calls should be restored.
+        var biz = new MethodImplementationBuilder(5);
+        biz.addInstruction(new BuilderInstruction21t(Opcode.IF_NEZ, 4, biz.getLabel("other")));
+        biz.addInstruction(new BuilderInstruction51l(Opcode.CONST_WIDE, 0, seed));
+        biz.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 2, 0, 1, 0, 0, 0, decodeRef));
+        biz.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 2));
+        biz.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 2));
+        biz.addLabel("other");
+        Fixtures.string(biz, 2, "fallback");
+        biz.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 2));
+        Method businessMethod = proxyMethod("Lo/Biz;", "pick", List.of("I"), "Ljava/lang/String;", biz.getMethodImplementation());
+
+        var mainB = new MethodImplementationBuilder(2);
+        Fixtures.integer(mainB, 0, 0);
+        mainB.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 1, 0, 0, 0, 0, 0,
+                new ImmutableMethodReference("Lo/Biz;", "pick", List.of("I"), "Ljava/lang/String;")));
+        mainB.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 1));
+        mainB.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 1));
+        Method mainCaller = proxyMethod("Lo/Main;", "entry", List.of(), "Ljava/lang/String;", mainB.getMethodImplementation());
+
+        DexFile bizDex = new ImmutableDexFile(Opcodes.forApi(28), List.of(
+                new ImmutableClassDef(holder, AccessFlags.PUBLIC.getValue(), "Ljava/lang/Object;", List.of(), null,
+                        Set.of(), List.of(pubField), List.of(pureClinit, pubDecode)),
+                proxyClass("Lo/Biz;", List.of(businessMethod)),
+                proxyClass("Lo/Main;", List.of(mainCaller))));
+        var bizRes = new DexEngine(List.of(new PureStringDecryptTransformer(true, true)), 5).transform(bizDex);
+        assertEquals(0, bizRes.failedMethods());
+        DexContext bizCtx = new DexContext(bizRes.dex());
+        assertTrue("Business method must never be deleted by strings.eval",
+                bizCtx.methods().containsKey(Signatures.of(businessMethod)));
+        assertEquals("Caller of business method must keep its call intact",
+                1, staticInvokeCount(bizCtx.methods().get(Signatures.of(mainCaller))));
+        assertEquals("Inner decryptor call inside business method should still be decrypted",
+                List.of(plain, "fallback"), constStrings(bizCtx.methods().get(Signatures.of(businessMethod))));
+        assertFalse("Real decryptor should still be pruned once all its calls are restored",
+                bizCtx.methods().containsKey(Signatures.of(pubDecode)));
     }
 
     private static org.jf.dexlib2.builder.Label bLabel(MethodImplementationBuilder b, String name) {

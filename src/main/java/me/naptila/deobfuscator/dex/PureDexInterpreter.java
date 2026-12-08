@@ -85,13 +85,26 @@ public final class PureDexInterpreter {
     private static final class Session {
         int remainingSteps = MAX_STEPS;
         int depth = 0;
+        int clinitDepth = 0;
+        boolean inNestedStringCall = false;
         final Object[] trackedArgArrays;
         final BitSet mutatedArgs = new BitSet();
         final Set<String> touchedClasses = new HashSet<>();
         boolean decodingPrimitive;
+        boolean directDecodingPrimitive;
+        int nestedStringDecryptorCalls;
+        Object singleNestedDecryptorResult;
 
         Session(Object[] trackedArgArrays) {
             this.trackedArgArrays = trackedArgArrays;
+        }
+
+        void markDecodingPrimitive() {
+            if (clinitDepth > 0) return;
+            decodingPrimitive = true;
+            if (!inNestedStringCall) {
+                directDecodingPrimitive = true;
+            }
         }
 
         void markMutated(Object array) {
@@ -347,7 +360,11 @@ public final class PureDexInterpreter {
             ensureClinit(method.getDefiningClass(), session);
             Object result = execute(method, copied, session, null);
             if (!(result instanceof String s)) return Optional.empty();
-            return Optional.of(new EvalResult(s, session.mutatedArgs, session.touchedClasses, session.decodingPrimitive));
+            boolean isDecryptor = session.directDecodingPrimitive
+                    || (session.nestedStringDecryptorCalls == 1
+                        && result == session.singleNestedDecryptorResult
+                        && isStraightLineDelegator(method));
+            return Optional.of(new EvalResult(s, session.mutatedArgs, session.touchedClasses, isDecryptor));
         } catch (RuntimeException e) {
             return Optional.empty();
         }
@@ -371,7 +388,12 @@ public final class PureDexInterpreter {
         try {
             Method clinit = findDirectMethod(cls, "<clinit>", "()V");
             if (clinit != null && clinit.getImplementation() != null) {
-                execute(clinit, new Object[0], session, owner);
+                session.clinitDepth++;
+                try {
+                    execute(clinit, new Object[0], session, owner);
+                } finally {
+                    session.clinitDepth--;
+                }
             }
         } catch (RuntimeException e) {
             staticFields.remove(owner);
@@ -723,7 +745,7 @@ public final class PureDexInterpreter {
             Method target = findStaticOrDirect(ref);
             if (target != null) {
                 ensureClinit(target.getDefiningClass(), session);
-                return execute(target, callArgs, session, clinitOwner);
+                return invokeDexMethod(target, callArgs, session, clinitOwner);
             }
         } else if (callArgs[0] instanceof DexObject obj) {
             Method target = switch (op) {
@@ -732,12 +754,48 @@ public final class PureDexInterpreter {
                 default -> resolveVirtual(obj.type, ref);
             };
             if (target != null) {
-                return execute(target, callArgs, session, clinitOwner);
+                return invokeDexMethod(target, callArgs, session, clinitOwner);
             }
         }
 
         // Whitelisted pure platform API
         return invokePlatform(ref, callArgs, session);
+    }
+
+    private Object invokeDexMethod(Method target, Object[] callArgs, Session session, String clinitOwner) {
+        if (session.clinitDepth == 0 && session.depth == 1 && target.getReturnType().equals("Ljava/lang/String;")) {
+            boolean prevAny = session.decodingPrimitive;
+            boolean prevInNested = session.inNestedStringCall;
+            session.decodingPrimitive = false;
+            session.inNestedStringCall = true;
+            try {
+                Object res = execute(target, callArgs, session, clinitOwner);
+                if (session.decodingPrimitive) {
+                    session.nestedStringDecryptorCalls++;
+                    if (session.nestedStringDecryptorCalls == 1) {
+                        session.singleNestedDecryptorResult = res;
+                    } else {
+                        session.singleNestedDecryptorResult = null;
+                    }
+                }
+                return res;
+            } finally {
+                session.decodingPrimitive = prevAny || session.decodingPrimitive;
+                session.inNestedStringCall = prevInNested;
+            }
+        }
+        return execute(target, callArgs, session, clinitOwner);
+    }
+
+    private boolean isStraightLineDelegator(Method method) {
+        CodeGraph g = graph(method);
+        for (int i = 0; i < g.size(); i++) {
+            Opcode op = g.at(i).getOpcode();
+            if (op.name.startsWith("if-") || op == Opcode.PACKED_SWITCH || op == Opcode.SPARSE_SWITCH) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private Method findStaticOrDirect(MethodReference ref) {
@@ -842,35 +900,35 @@ public final class PureDexInterpreter {
         try {
             return switch (sig) {
                 case "Ljava/lang/String;-><init>([B)V" -> {
-                    session.decodingPrimitive = true;
+                    session.markDecodingPrimitive();
                     yield new String((byte[]) args[1], StandardCharsets.UTF_8);
                 }
                 case "Ljava/lang/String;-><init>([BLjava/nio/charset/Charset;)V" -> {
-                    session.decodingPrimitive = true;
+                    session.markDecodingPrimitive();
                     yield new String((byte[]) args[1], (Charset) args[2]);
                 }
                 case "Ljava/lang/String;-><init>([BLjava/lang/String;)V" -> {
-                    session.decodingPrimitive = true;
+                    session.markDecodingPrimitive();
                     yield new String((byte[]) args[1], (String) args[2]);
                 }
                 case "Ljava/lang/String;-><init>([BII)V" -> {
-                    session.decodingPrimitive = true;
+                    session.markDecodingPrimitive();
                     yield new String((byte[]) args[1], asInt(args[2]), asInt(args[3]), StandardCharsets.UTF_8);
                 }
                 case "Ljava/lang/String;-><init>([BIILjava/nio/charset/Charset;)V" -> {
-                    session.decodingPrimitive = true;
+                    session.markDecodingPrimitive();
                     yield new String((byte[]) args[1], asInt(args[2]), asInt(args[3]), (Charset) args[4]);
                 }
                 case "Ljava/lang/String;-><init>([BIILjava/lang/String;)V" -> {
-                    session.decodingPrimitive = true;
+                    session.markDecodingPrimitive();
                     yield new String((byte[]) args[1], asInt(args[2]), asInt(args[3]), (String) args[4]);
                 }
                 case "Ljava/lang/String;-><init>([C)V" -> {
-                    session.decodingPrimitive = true;
+                    session.markDecodingPrimitive();
                     yield new String((char[]) args[1]);
                 }
                 case "Ljava/lang/String;-><init>([CII)V" -> {
-                    session.decodingPrimitive = true;
+                    session.markDecodingPrimitive();
                     yield new String((char[]) args[1], asInt(args[2]), asInt(args[3]));
                 }
                 case "Ljava/lang/String;-><init>(Ljava/lang/String;)V" -> new String((String) args[1]);
@@ -931,7 +989,7 @@ public final class PureDexInterpreter {
                         ((String) args[0]).concat((String) args[1]);
                 case "Ljava/lang/String;->intern()Ljava/lang/String;" -> ((String) args[0]).intern();
                 case "Ljava/lang/String;->valueOf([C)Ljava/lang/String;" -> {
-                    session.decodingPrimitive = true;
+                    session.markDecodingPrimitive();
                     yield String.valueOf((char[]) args[0]);
                 }
                 case "Ljava/lang/String;->valueOf(C)Ljava/lang/String;" -> String.valueOf((char) asInt(args[0]));
@@ -983,22 +1041,22 @@ public final class PureDexInterpreter {
                 case "Ljava/nio/charset/Charset;->forName(Ljava/lang/String;)Ljava/nio/charset/Charset;" ->
                         Charset.forName((String) args[0]);
                 case "Landroid/util/Base64;->decode(Ljava/lang/String;I)[B" -> {
-                    session.decodingPrimitive = true;
+                    session.markDecodingPrimitive();
                     yield decodeAndroidBase64(((String) args[0]).getBytes(StandardCharsets.US_ASCII), asInt(args[1]));
                 }
                 case "Landroid/util/Base64;->decode([BI)[B" -> {
-                    session.decodingPrimitive = true;
+                    session.markDecodingPrimitive();
                     yield decodeAndroidBase64((byte[]) args[0], asInt(args[1]));
                 }
                 case "Ljava/util/Base64;->getDecoder()Ljava/util/Base64$Decoder;" -> Base64.getDecoder();
                 case "Ljava/util/Base64;->getUrlDecoder()Ljava/util/Base64$Decoder;" -> Base64.getUrlDecoder();
                 case "Ljava/util/Base64;->getMimeDecoder()Ljava/util/Base64$Decoder;" -> Base64.getMimeDecoder();
                 case "Ljava/util/Base64$Decoder;->decode(Ljava/lang/String;)[B" -> {
-                    session.decodingPrimitive = true;
+                    session.markDecodingPrimitive();
                     yield ((Base64.Decoder) args[0]).decode((String) args[1]);
                 }
                 case "Ljava/util/Base64$Decoder;->decode([B)[B" -> {
-                    session.decodingPrimitive = true;
+                    session.markDecodingPrimitive();
                     yield ((Base64.Decoder) args[0]).decode((byte[]) args[1]);
                 }
                 case "Ljavax/crypto/SecretKeyFactory;->getInstance(Ljava/lang/String;)Ljavax/crypto/SecretKeyFactory;" ->
@@ -1022,17 +1080,17 @@ public final class PureDexInterpreter {
                     yield null;
                 }
                 case "Ljavax/crypto/Cipher;->doFinal([B)[B" -> {
-                    session.decodingPrimitive = true;
+                    session.markDecodingPrimitive();
                     yield ((Cipher) args[0]).doFinal((byte[]) args[1]);
                 }
                 case "Ljavax/crypto/Cipher;->doFinal([BII)[B" -> {
-                    session.decodingPrimitive = true;
+                    session.markDecodingPrimitive();
                     yield ((Cipher) args[0]).doFinal((byte[]) args[1], asInt(args[2]), asInt(args[3]));
                 }
                 case "Ljava/security/MessageDigest;->getInstance(Ljava/lang/String;)Ljava/security/MessageDigest;" ->
                         MessageDigest.getInstance((String) args[0]);
                 case "Ljava/security/MessageDigest;->digest([B)[B" -> {
-                    session.decodingPrimitive = true;
+                    session.markDecodingPrimitive();
                     yield ((MessageDigest) args[0]).digest((byte[]) args[1]);
                 }
                 case "Ljava/io/ByteArrayOutputStream;->write(I)V" -> {
@@ -1045,12 +1103,12 @@ public final class PureDexInterpreter {
                 }
                 case "Ljava/io/ByteArrayOutputStream;->toByteArray()[B" -> ((ByteArrayOutputStream) args[0]).toByteArray();
                 case "Ljava/io/ByteArrayOutputStream;->toString(Ljava/lang/String;)Ljava/lang/String;" -> {
-                    session.decodingPrimitive = true;
+                    session.markDecodingPrimitive();
                     yield ((ByteArrayOutputStream) args[0]).toString((String) args[1]);
                 }
                 default -> {
                     if (sig.equals("Ljava/util/zip/GZIPInputStream;->read([B)I")) {
-                        session.decodingPrimitive = true;
+                        session.markDecodingPrimitive();
                         yield ((GZIPInputStream) args[0]).read((byte[]) args[1]);
                     }
                     throw new Abort();

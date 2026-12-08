@@ -150,7 +150,13 @@ public final class PureStringDecryptTransformer implements DexPass, DexFinalizer
                     boolean hasResult = i + 1 < graph.size()
                             && graph.at(i + 1).getOpcode() == Opcode.MOVE_RESULT_OBJECT
                             && !graph.leaders().contains(i + 1);
-                    if (hasResult || (removeDecryptedCalls && graph.protection(i).isEmpty())) {
+                    // Only remove no-result calls that were already resultless in the original bytecode
+                    // (e.g., R8 dead-result calls), never calls whose move-result-object was just rewritten
+                    // by an earlier pass (such as np.strings) awaiting its own cleanup.
+                    boolean originalDeadResult = !hasResult && removeDecryptedCalls
+                            && graph.protection(i).isEmpty()
+                            && originalHasNoResultCall(context.originalGraph(), m);
+                    if (hasResult || originalDeadResult) {
                         int[] argRegs = ConstantEvaluator.arguments(insn);
                         List<? extends CharSequence> paramTypes = target.getParameterTypes();
                         Object[] argValues = resolveArguments(paramTypes, argRegs, state, arrays);
@@ -186,6 +192,23 @@ public final class PureStringDecryptTransformer implements DexPass, DexFinalizer
         List<String> notes = List.of("pure string decryptor calls restored: " + decrypted
                 + (remove.isEmpty() ? "" : " (removed " + remove.cardinality() + ")"));
         return new PassResult(edits.size() + cleanup, notes);
+    }
+
+    private static boolean originalHasNoResultCall(CodeGraph original, MethodReference target) {
+        String sig = Signatures.of(target);
+        for (int i = 0; i < original.size(); i++) {
+            Instruction insn = original.at(i);
+            if (CodeGraph.isStaticInvoke(insn.getOpcode())
+                    && insn instanceof ReferenceInstruction ref
+                    && ref.getReference() instanceof MethodReference m
+                    && Signatures.of(m).equals(sig)) {
+                boolean hasMoveResult = i + 1 < original.size()
+                        && original.at(i + 1).getOpcode() == Opcode.MOVE_RESULT_OBJECT
+                        && !original.leaders().contains(i + 1);
+                if (!hasMoveResult) return true;
+            }
+        }
+        return false;
     }
 
     private static Object[] resolveArguments(List<? extends CharSequence> paramTypes, int[] argRegs,
