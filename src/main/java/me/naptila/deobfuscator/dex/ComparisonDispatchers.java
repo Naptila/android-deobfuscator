@@ -163,6 +163,7 @@ public final class ComparisonDispatchers {
         for (int start = 0; start + 2 < graph.size(); start++) {
             Instruction invoke = graph.at(start);
             if (!isHashCall.test(invoke)) continue;
+            boolean plainStringHash = ConstantEvaluator.isStringHash(invoke);
             Instruction moveRes = graph.at(start + 1);
             if (moveRes.getOpcode() != Opcode.MOVE_RESULT || graph.leaders().contains(start + 1)) continue;
             int selector = ((OneRegisterInstruction) moveRes).getRegisterA();
@@ -175,6 +176,7 @@ public final class ComparisonDispatchers {
             int pc = start + 2;
             int budget = 0;
             boolean looped = false;
+            boolean transformed = false;
             while (pc < graph.size() && budget++ < PATH_LIMIT && path.add(pc)) {
                 Instruction insn = graph.at(pc);
                 Opcode op = insn.getOpcode();
@@ -194,6 +196,7 @@ public final class ComparisonDispatchers {
                     if (touchesAlias) {
                         selector = dst;
                         aliases.set(dst);
+                        transformed = true;
                     }
                     pc++;
                 } else if (isAliasComparison(insn, aliases)) {
@@ -206,6 +209,9 @@ public final class ComparisonDispatchers {
                 } else {
                     break;
                 }
+            }
+            if (plainStringHash && !looped && !transformed) {
+                continue;
             }
             if (comparisons.size() >= 2
                     && comparisons.stream().noneMatch(b -> path.contains(graph.successors(b).get(0)))) {

@@ -125,27 +125,30 @@ public final class SwitchDispatchers {
         return writesSelector && hasCompute;
     }
 
-    /** Switch whose selector is derived within the same basic block from String.hashCode() + moves/pure int ops. */
+    /**
+     * Switch whose selector is derived within the same basic block from String.hashCode() transformed by
+     * integer arithmetic (e.g. XOR mask). Plain Java/Kotlin string switches use raw String.hashCode()
+     * without arithmetic transformation or a looping default and are intentionally excluded.
+     */
     public static boolean isStringHashFed(CodeGraph graph, int dispatcher) {
         int selector = ((OneRegisterInstruction) graph.at(dispatcher)).getRegisterA();
         BitSet tracked = new BitSet(graph.registers());
         tracked.set(selector);
+        boolean transformed = false;
         int floor = Math.max(1, dispatcher - BACKWARD_LIMIT);
         for (int n = dispatcher - 1; n >= floor && !graph.leaders().contains(n + 1); n--) {
             Instruction insn = graph.at(n);
             Opcode op = insn.getOpcode();
             if (op == Opcode.MOVE_RESULT) {
                 int dst = ((OneRegisterInstruction) insn).getRegisterA();
-                if (tracked.get(dst) && ConstantEvaluator.isStringHash(graph.at(n - 1))) {
-                    return true;
-                }
-                return false;
+                return transformed && tracked.get(dst) && ConstantEvaluator.isStringHash(graph.at(n - 1));
             }
             if (op == Opcode.NOP) continue;
             if (CodeGraph.isMove(op) || ComparisonDispatchers.isPureIntOp(op)
                     || (op.name.startsWith("const") && op != Opcode.CONST_CLASS)) {
                 BitSet writes = RegisterLiveness.writes(insn);
                 if (writes.intersects(tracked)) {
+                    if (ComparisonDispatchers.isPureIntOp(op)) transformed = true;
                     tracked.andNot(writes);
                     tracked.or(RegisterLiveness.reads(insn));
                     if (tracked.isEmpty()) return false;

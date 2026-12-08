@@ -222,6 +222,25 @@ public class ControlFlowUnflattenTest {
 
         Method plainOut = new DexContext(res.dex()).findMethod(Signatures.of(plainMethod)).orElseThrow();
         assertEquals("Ordinary switch must not be modified", 1, countOp(plainOut, Opcode.SPARSE_SWITCH));
+
+        // Plain javac/kotlinc switch (String) uses raw String.hashCode() -> sparse-switch without XOR or loop backedge.
+        var strSw = new MethodImplementationBuilder(3);
+        // p0 = v2 (String)
+        strSw.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_VIRTUAL, 1, 2, 0, 0, 0, 0, STRING_HASH));
+        strSw.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT, 0));
+        strSw.addInstruction(new BuilderInstruction31t(Opcode.SPARSE_SWITCH, 0, strSw.getLabel("spay")));
+        Fixtures.integer(strSw, 1, 0);
+        strSw.addInstruction(new BuilderInstruction11x(Opcode.RETURN, 1));
+        strSw.addLabel("cA");
+        Fixtures.integer(strSw, 1, 1);
+        strSw.addInstruction(new BuilderInstruction11x(Opcode.RETURN, 1));
+        strSw.addLabel("spay");
+        strSw.addInstruction(new BuilderSparseSwitchPayload(List.of(
+                new SwitchLabelElement("alpha".hashCode(), strSw.getLabel("cA")))));
+        Method strSwitchMethod = Fixtures.method("javaStringSwitch",
+                List.of(new ImmutableMethodParameter("Ljava/lang/String;", null, null)), "I", strSw.getMethodImplementation());
+        var strRes = deobf.transform(Fixtures.dex(strSwitchMethod), List.of(new TransformerSpec("dex.unflatten")), 10);
+        assertEquals("Plain Java/Kotlin string switch must not be treated as flattened", 0, strRes.changedMethods());
     }
 
     private static List<SwitchLabelElement> sortedCases(SwitchLabelElement... elements) {
