@@ -35,7 +35,7 @@ public final class FlowerPatterns {
                     break;
                 }
                 Opcode op = instruction.getOpcode();
-                if (op != Opcode.NOP && !CodeGraph.isNarrowConst(op) && !CodeGraph.isIntMove(op)
+                if (op != Opcode.NOP && (!op.name.startsWith("const") || op == Opcode.CONST_CLASS) && !CodeGraph.isMove(op)
                         || RegisterLiveness.writes(instruction).get(register)) {
                     break;
                 }
@@ -52,7 +52,8 @@ public final class FlowerPatterns {
                             xor++;
                             valid &= NpHelpers.reg(graph.at(n)) == register;
                         } else {
-                            valid &= CodeGraph.isNarrowConst(op) || op == Opcode.NOP;
+                            valid &= CodeGraph.isNarrowConst(op) || op == Opcode.CONST_STRING
+                                    || op == Opcode.CONST_STRING_JUMBO || op == Opcode.NOP;
                         }
                     }
                     if (valid && xor == 1) result.add(i);

@@ -52,7 +52,8 @@ public final class DispatcherTransformer extends NpTransformer {
             // NP restores live aliases on the default backedge and in the header.
             // Recovery preserves header writes on each specialized incoming edge.
             boolean copy = CodeGraph.isMove(op);
-            if (op.canThrow() || op != Opcode.NOP && !op.name.startsWith("const") && !copy) return false;
+            boolean stringConst = op == Opcode.CONST_STRING || op == Opcode.CONST_STRING_JUMBO;
+            if ((op.canThrow() && !stringConst) || op != Opcode.NOP && !op.name.startsWith("const") && !copy) return false;
             boolean low = false, high = false;
             if (copy) {
                 var move = (TwoRegisterInstruction) graph.at(cursor);

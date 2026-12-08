@@ -269,4 +269,65 @@ public class DispatcherArithmeticTest {
             assertEquals(0, transform(DexFiles.read(path), false).changedMethods());
         }
     }
+
+    @Test public void recoversPlanarAndFlowerDispatchersWithHoistedConstStringInHeader() {
+        // Planar switch whose looping default header contains a hoisted const-string
+        var pb = new MethodImplementationBuilder(4);
+        Fixtures.string(pb, 1, "entry");
+        pb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 1, 1, 0, 0, 0, 0, Fixtures.NP_HASH));
+        pb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT, 0));
+        pb.addLabel("hdr");
+        Fixtures.string(pb, 2, "|");
+        pb.addInstruction(new BuilderInstruction31t(Opcode.SPARSE_SWITCH, 0, pb.getLabel("pay")));
+        Fixtures.go(pb, "hdr");
+        pb.addLabel("step1");
+        Fixtures.integer(pb, 0, 22);
+        Fixtures.go(pb, "hdr");
+        pb.addLabel("done");
+        pb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_VIRTUAL, 1, 2, 0, 0, 0, 0, Fixtures.HASH));
+        pb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT, 1));
+        pb.addInstruction(new BuilderInstruction23x(Opcode.ADD_INT, 1, 1, 3));
+        pb.addInstruction(new BuilderInstruction11x(Opcode.RETURN, 1));
+        pb.addLabel("pay");
+        pb.addInstruction(new BuilderSparseSwitchPayload(List.of(
+                new SwitchLabelElement(22, pb.getLabel("done")),
+                new SwitchLabelElement("entry".hashCode(), pb.getLabel("step1")))));
+        Method planar = Fixtures.method("planarStr", List.of(new ImmutableMethodParameter("I", Set.of(), null)),
+                "I", pb.getMethodImplementation());
+        // Add NP marker so NpTransformer applies
+        var planarDex = Fixtures.npDex(planar);
+        var planarRes = transform(planarDex, true);
+        assertEquals(0, switches(new DexContext(planarRes.dex()).methods().get(Signatures.of(planar))));
+        assertEquals("|".hashCode() + 5, new NpNumericInterpreter(planarRes.dex()).run(Signatures.of(planar), 5));
+
+        // Flower hash switch with a hoisted const-string between move-result and sparse-switch
+        var fb = new MethodImplementationBuilder(4);
+        Fixtures.string(fb, 1, "start");
+        fb.addLabel("loop");
+        fb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 1, 1, 0, 0, 0, 0, Fixtures.NP_HASH));
+        fb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT, 0));
+        Fixtures.string(fb, 2, ":");
+        fb.addInstruction(new BuilderInstruction31t(Opcode.SPARSE_SWITCH, 0, fb.getLabel("fpay")));
+        Fixtures.go(fb, "loop");
+        fb.addLabel("f1");
+        Fixtures.string(fb, 1, "end");
+        Fixtures.go(fb, "loop");
+        fb.addLabel("fdone");
+        fb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_VIRTUAL, 1, 2, 0, 0, 0, 0, Fixtures.HASH));
+        fb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT, 1));
+        fb.addInstruction(new BuilderInstruction23x(Opcode.ADD_INT, 1, 1, 3));
+        fb.addInstruction(new BuilderInstruction11x(Opcode.RETURN, 1));
+        fb.addLabel("fpay");
+        int hStart = "start".hashCode(), hEnd = "end".hashCode();
+        List<SwitchLabelElement> elems = hStart < hEnd
+                ? List.of(new SwitchLabelElement(hStart, fb.getLabel("f1")), new SwitchLabelElement(hEnd, fb.getLabel("fdone")))
+                : List.of(new SwitchLabelElement(hEnd, fb.getLabel("fdone")), new SwitchLabelElement(hStart, fb.getLabel("f1")));
+        fb.addInstruction(new BuilderSparseSwitchPayload(elems));
+        Method flower = Fixtures.method("flowerStr", List.of(new ImmutableMethodParameter("I", Set.of(), null)),
+                "I", fb.getMethodImplementation());
+        var flowerDex = Fixtures.npDex(flower);
+        var flowerRes = transform(flowerDex, true);
+        assertEquals(0, switches(new DexContext(flowerRes.dex()).methods().get(Signatures.of(flower))));
+        assertEquals(":".hashCode() + 5, new NpNumericInterpreter(flowerRes.dex()).run(Signatures.of(flower), 5));
+    }
 }
