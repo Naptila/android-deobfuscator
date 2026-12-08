@@ -1,11 +1,15 @@
 package me.naptila.deobfuscator.transformers.strings;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
 import me.naptila.deobfuscator.config.TransformerOptions;
 import me.naptila.deobfuscator.core.PassResult;
 import me.naptila.deobfuscator.dex.CodeGraph;
@@ -15,15 +19,24 @@ import me.naptila.deobfuscator.dex.Constants;
 import me.naptila.deobfuscator.dex.DeadArrayAllocations;
 import me.naptila.deobfuscator.dex.DeadAssignments;
 import me.naptila.deobfuscator.dex.DexContext;
+import me.naptila.deobfuscator.dex.DexFinalizer;
 import me.naptila.deobfuscator.dex.DexPass;
+import me.naptila.deobfuscator.dex.DynamicMethodAccess;
 import me.naptila.deobfuscator.dex.Edits;
+import me.naptila.deobfuscator.dex.FieldReferences;
 import me.naptila.deobfuscator.dex.MethodContext;
+import me.naptila.deobfuscator.dex.MethodFingerprint;
+import me.naptila.deobfuscator.dex.MethodReferences;
 import me.naptila.deobfuscator.dex.PureDexInterpreter;
 import me.naptila.deobfuscator.dex.RegisterLiveness;
 import me.naptila.deobfuscator.dex.Signatures;
+import me.naptila.deobfuscator.dex.TransformationEvidence;
 import me.naptila.deobfuscator.transform.TransformerProvider;
 import org.jf.dexlib2.AccessFlags;
 import org.jf.dexlib2.Opcode;
+import org.jf.dexlib2.iface.ClassDef;
+import org.jf.dexlib2.iface.DexFile;
+import org.jf.dexlib2.iface.Field;
 import org.jf.dexlib2.iface.Method;
 import org.jf.dexlib2.iface.instruction.Instruction;
 import org.jf.dexlib2.iface.instruction.OffsetInstruction;
@@ -35,18 +48,23 @@ import org.jf.dexlib2.iface.instruction.formats.ArrayPayload;
 import org.jf.dexlib2.iface.reference.FieldReference;
 import org.jf.dexlib2.iface.reference.MethodReference;
 import org.jf.dexlib2.iface.reference.TypeReference;
+import org.jf.dexlib2.immutable.ImmutableClassDef;
+import org.jf.dexlib2.immutable.ImmutableDexFile;
 
 /**
  * Generic pure static string decryptor evaluator. Evaluates eligible DEX-defined static
  * String-returning helpers in a bounded pure micro-interpreter and replaces call sites whose
  * execution uses a decoding primitive and has no external side effects.
  */
-public final class PureStringDecryptTransformer implements DexPass {
+public final class PureStringDecryptTransformer implements DexPass, DexFinalizer {
     private static final int MAX_LOCAL_ARRAY_LEN = 65_536;
 
     private final boolean removeDecryptedCalls;
+    private final boolean assumeClosedWorld;
+    private DexContext dex;
     private PureDexInterpreter interpreter;
     private Map<String, Method> candidates = Map.of();
+    private final Set<String> registeredTargets = new HashSet<>();
 
     private static final class TrackedArray {
         final String type;
@@ -61,7 +79,12 @@ public final class PureStringDecryptTransformer implements DexPass {
     }
 
     public PureStringDecryptTransformer(boolean removeDecryptedCalls) {
+        this(removeDecryptedCalls, false);
+    }
+
+    public PureStringDecryptTransformer(boolean removeDecryptedCalls, boolean assumeClosedWorld) {
         this.removeDecryptedCalls = removeDecryptedCalls;
+        this.assumeClosedWorld = assumeClosedWorld;
     }
 
     @Override
@@ -70,7 +93,14 @@ public final class PureStringDecryptTransformer implements DexPass {
     }
 
     @Override
+    public DexFinalizer.Phase phase() {
+        return DexFinalizer.Phase.COLLECT_TABLES;
+    }
+
+    @Override
     public void prepare(DexContext dex) {
+        this.dex = dex;
+        this.registeredTargets.clear();
         interpreter = new PureDexInterpreter(dex);
         Map<String, Method> found = new HashMap<>();
         for (Method method : dex.methods().values()) {
@@ -104,6 +134,7 @@ public final class PureStringDecryptTransformer implements DexPass {
         List<Edits.Edit> edits = new ArrayList<>();
         BitSet remove = new BitSet();
         int decrypted = 0;
+        int invocation = context.nextInvocation(id());
 
         for (int i = 0; i < graph.size(); i++) {
             if (graph.leaders().contains(i)) arrays.clear();
@@ -134,6 +165,7 @@ public final class PureStringDecryptTransformer implements DexPass {
                                 }
                                 if (removeDecryptedCalls && canRemoveCall(i, paramTypes, argRegs, arrays, res, live)) {
                                     remove.set(i);
+                                    recordRemovalEvidence(context, target, invocation, i, graph.address(i));
                                 }
                             }
                         }
@@ -364,14 +396,250 @@ public final class PureStringDecryptTransformer implements DexPass {
         return false;
     }
 
+    private void recordRemovalEvidence(MethodContext context, Method target, int invocation, int index, int address) {
+        if (dex == null) return;
+        String sig = Signatures.of(target);
+        if (!registeredTargets.contains(sig)) {
+            boolean conflict = dex.evidence().snapshot().candidates().stream()
+                    .anyMatch(c -> c.method().equals(sig) && !c.producer().equals(id()));
+            if (conflict) return;
+            dex.evidence().register(dex, target, id(), "pure-string-decryptor", List.of());
+            registeredTargets.add(sig);
+        }
+        context.recordReplacement(id(), sig, invocation, index, address);
+    }
+
+    @Override
+    public Result finish(DexContext original, DexFile rewritten) {
+        if (!removeDecryptedCalls) return new Result(rewritten, PassResult.unchanged());
+        Set<String> evaluated = new TreeSet<>();
+        for (var rep : original.evidence().snapshot().replacements()) {
+            if (id().equals(rep.producer())) evaluated.add(rep.target());
+        }
+        if (evaluated.isEmpty()) return new Result(rewritten, PassResult.unchanged());
+
+        DexContext output = new DexContext(rewritten);
+        MethodReferences references = new MethodReferences(output);
+        Map<String, Set<String>> edges = new HashMap<>();
+        for (String sig : evaluated) edges.put(sig, new TreeSet<>());
+
+        Map<String, List<String>> bySubsig = new HashMap<>();
+        Set<String> roots = new TreeSet<>();
+        Map<String, List<String>> reasons = new HashMap<>();
+        for (String sig : evaluated) {
+            reasons.put(sig, new ArrayList<>());
+            Method m = output.methods().get(sig);
+            if (m == null || !AccessFlags.STATIC.isSet(m.getAccessFlags())) {
+                roots.add(sig);
+                reasons.get(sig).add("MISSING_OR_NON_STATIC");
+                continue;
+            }
+            bySubsig.computeIfAbsent(subsig(m), k -> new ArrayList<>()).add(sig);
+            if (!AccessFlags.PRIVATE.isSet(m.getAccessFlags()) && !assumeClosedWorld) {
+                roots.add(sig);
+                reasons.get(sig).add("NON_PRIVATE_WITHOUT_CLOSED_WORLD");
+            }
+        }
+
+        for (var use : references.uses()) {
+            for (String sig : bySubsig.getOrDefault(subsig(use.method()), List.of())) {
+                Method candidate = output.methods().get(sig);
+                if (candidate == null || !MethodReferences.mayResolveTo(output, use.method(), candidate)) continue;
+                if (use.directCall() && evaluated.contains(use.source())) {
+                    edges.get(use.source()).add(sig);
+                } else {
+                    roots.add(sig);
+                    reasons.get(sig).add("REFERENCED_BY_RETAINED_METHOD");
+                }
+            }
+        }
+
+        // Greatest-fixpoint refinement: dead decryptors cannot execute dynamic lookups; re-propagate if any becomes live.
+        Set<String> live = new TreeSet<>(roots);
+        while (true) {
+            ArrayDeque<String> work = new ArrayDeque<>(live);
+            while (!work.isEmpty()) {
+                for (String target : edges.getOrDefault(work.removeFirst(), Set.of())) {
+                    if (live.add(target)) {
+                        reasons.get(target).add("REACHABLE_FROM_RETAINED_DECRYPTOR");
+                        work.add(target);
+                    }
+                }
+            }
+            Set<String> dead = new TreeSet<>(evaluated);
+            dead.removeAll(live);
+            boolean added = false;
+            for (String sig : dead) {
+                Method m = output.methods().get(sig);
+                if (m != null && DynamicMethodAccess.mayDynamicallyTarget(output, references, m, dead)) {
+                    reasons.get(sig).add("DYNAMIC_METHOD_ACCESS_NOT_EXCLUDED");
+                    live.add(sig);
+                    added = true;
+                }
+            }
+            if (!added) break;
+        }
+
+        Set<String> removedMethods = new TreeSet<>();
+        for (String sig : evaluated) {
+            Method m = output.methods().get(sig);
+            if (m == null) continue;
+            if (!live.contains(sig)) {
+                removedMethods.add(sig);
+                reasons.get(sig).add("UNREFERENCED_PURE_DECRYPTOR");
+                original.evidence().decide(new TransformationEvidence.Decision(
+                        sig, "deleted", MethodFingerprint.of(output, m), reasons.get(sig), List.of()));
+            } else {
+                original.evidence().decide(new TransformationEvidence.Decision(
+                        sig, "retained", MethodFingerprint.of(output, m), reasons.get(sig), List.of()));
+            }
+        }
+        if (removedMethods.isEmpty()) return new Result(rewritten, PassResult.unchanged());
+
+        // Only consider static final array tables that were actually read by at least one removed decryptor.
+        Set<String> tablesReadByRemoved = new HashSet<>();
+        Set<String> touchedOwners = new HashSet<>();
+        for (String sig : removedMethods) {
+            touchedOwners.add(Signatures.owner(sig));
+            Method m = output.methods().get(sig);
+            if (m == null || m.getImplementation() == null) continue;
+            for (Instruction insn : m.getImplementation().getInstructions()) {
+                if (insn.getOpcode() == Opcode.SGET_OBJECT
+                        && insn instanceof ReferenceInstruction ref
+                        && ref.getReference() instanceof FieldReference fr) {
+                    tablesReadByRemoved.add(Signatures.of(fr));
+                }
+            }
+        }
+
+        Map<String, Set<String>> ownerCandidates = new HashMap<>();
+        Map<String, Method> ownerClinits = new HashMap<>();
+        Set<String> ignoredBodies = new HashSet<>(removedMethods);
+        for (String owner : touchedOwners) {
+            ClassDef cls = output.classes().get(owner);
+            if (cls == null) continue;
+            Set<String> cands = new HashSet<>();
+            for (Field f : cls.getStaticFields()) {
+                int flags = f.getAccessFlags();
+                String fsig = Signatures.of(f);
+                if (tablesReadByRemoved.contains(fsig)
+                        && isSupportedArrayType(f.getType())
+                        && AccessFlags.STATIC.isSet(flags) && AccessFlags.FINAL.isSet(flags)
+                        && (AccessFlags.PRIVATE.isSet(flags) || assumeClosedWorld)
+                        && f.getAnnotations().isEmpty()) {
+                    cands.add(fsig);
+                }
+            }
+            if (cands.isEmpty()) continue;
+            ownerCandidates.put(owner, cands);
+            Method clinit = output.methods().get(owner + "-><clinit>()V");
+            if (clinit != null) {
+                ownerClinits.put(owner, clinit);
+                if (clinit.getAnnotations().isEmpty() && clinitOnlyInitializesFields(clinit, cands)) {
+                    ignoredBodies.add(Signatures.of(clinit));
+                }
+            }
+        }
+
+        List<FieldReference> fieldUses = ownerCandidates.isEmpty()
+                ? List.of()
+                : FieldReferences.collect(output, ignoredBodies);
+
+        Set<String> removedFields = new TreeSet<>();
+        Set<String> removedClinits = new TreeSet<>();
+        for (var entry : ownerCandidates.entrySet()) {
+            String owner = entry.getKey();
+            Set<String> ownerDeadFields = new HashSet<>();
+            for (String fsig : entry.getValue()) {
+                Field f = output.fields().get(fsig);
+                if (f != null && fieldUses.stream().noneMatch(u -> FieldReferences.mayResolveTo(output, u, f))) {
+                    ownerDeadFields.add(fsig);
+                }
+            }
+            if (ownerDeadFields.isEmpty()) continue;
+            Method clinit = ownerClinits.get(owner);
+            if (clinit == null) {
+                removedFields.addAll(ownerDeadFields);
+            } else if (clinit.getAnnotations().isEmpty() && clinitOnlyInitializesFields(clinit, ownerDeadFields)) {
+                removedFields.addAll(ownerDeadFields);
+                removedClinits.add(Signatures.of(clinit));
+            }
+        }
+
+        List<ClassDef> classes = new ArrayList<>();
+        for (ClassDef cls : rewritten.getClasses()) {
+            List<Field> staticFields = new ArrayList<>();
+            for (Field f : cls.getStaticFields()) {
+                if (!removedFields.contains(Signatures.of(f))) staticFields.add(f);
+            }
+            List<Method> direct = new ArrayList<>();
+            for (Method m : cls.getDirectMethods()) {
+                String sig = Signatures.of(m);
+                if (!removedMethods.contains(sig) && !removedClinits.contains(sig)) direct.add(m);
+            }
+            List<Method> virtual = new ArrayList<>();
+            for (Method m : cls.getVirtualMethods()) {
+                if (!removedMethods.contains(Signatures.of(m))) virtual.add(m);
+            }
+            classes.add(new ImmutableClassDef(cls.getType(), cls.getAccessFlags(), cls.getSuperclass(),
+                    cls.getInterfaces(), cls.getSourceFile(), cls.getAnnotations(),
+                    staticFields, cls.getInstanceFields(), direct, virtual));
+        }
+        ImmutableDexFile result = new ImmutableDexFile(rewritten.getOpcodes(), classes);
+        int edits = removedMethods.size() + removedFields.size() + removedClinits.size();
+        List<String> notes = new ArrayList<>();
+        notes.add("unreferenced pure string decryptors removed: " + removedMethods.size());
+        if (!removedFields.isEmpty()) notes.add("unreferenced decryptor static array tables removed: " + removedFields.size());
+        return new Result(result, new PassResult(edits, notes));
+    }
+
+    private static boolean isSupportedArrayType(String type) {
+        return type.equals("[Ljava/lang/String;")
+                || type.equals("[B") || type.equals("[C")
+                || type.equals("[S") || type.equals("[I") || type.equals("[Z");
+    }
+
+    private static boolean clinitOnlyInitializesFields(Method clinit, Set<String> deadFields) {
+        if (clinit.getImplementation() == null || !clinit.getImplementation().getTryBlocks().isEmpty()) return false;
+        for (Instruction insn : clinit.getImplementation().getInstructions()) {
+            Opcode op = insn.getOpcode();
+            if (op == Opcode.RETURN_VOID || op == Opcode.NOP || op == Opcode.FILL_ARRAY_DATA
+                    || op == Opcode.ARRAY_PAYLOAD || op == Opcode.APUT_OBJECT || op == Opcode.APUT_BYTE
+                    || op == Opcode.APUT_CHAR || op == Opcode.APUT_SHORT || op == Opcode.APUT || op == Opcode.APUT_BOOLEAN
+                    || (op.name.startsWith("const") && op != Opcode.CONST_CLASS) || CodeGraph.isMove(op)) {
+                continue;
+            }
+            if (op == Opcode.NEW_ARRAY
+                    && insn instanceof ReferenceInstruction ref
+                    && ref.getReference() instanceof TypeReference tr
+                    && isSupportedArrayType(tr.getType())) {
+                continue;
+            }
+            if ((op == Opcode.SPUT_OBJECT || op == Opcode.SGET_OBJECT)
+                    && insn instanceof ReferenceInstruction ref
+                    && ref.getReference() instanceof FieldReference fr
+                    && deadFields.contains(Signatures.of(fr))) {
+                continue;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    private static String subsig(MethodReference m) {
+        return m.getName() + Signatures.proto(m);
+    }
+
     public static final class Provider implements TransformerProvider {
         @Override public String id() { return "strings.eval"; }
         @Override public String description() {
             return "Evaluate pure static string decryptors via a bounded Dalvik micro-interpreter";
         }
         @Override public DexPass create(TransformerOptions options) {
-            options.requireOnly("removeDecryptedCalls");
-            return new PureStringDecryptTransformer(options.bool("removeDecryptedCalls", true));
+            options.requireOnly("removeDecryptedCalls", "assumeClosedWorld");
+            return new PureStringDecryptTransformer(
+                    options.bool("removeDecryptedCalls", true),
+                    options.bool("assumeClosedWorld", false));
         }
     }
 }

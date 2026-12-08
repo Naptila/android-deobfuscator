@@ -1036,6 +1036,132 @@ public class StringFogXorTest {
                 new PureDexInterpreter(new DexContext(mutDex)).staticFieldValue(chunksField).isEmpty());
     }
 
+    @Test public void evalFinalizerPrunesUnreferencedDecryptorsAndChunkTablesSafely() {
+        String holder = "Lo/Holder;";
+        var chunksField = new ImmutableFieldReference(holder, "chunks", "[Ljava/lang/String;");
+        var decodeRef = new ImmutableMethodReference(holder, "get", List.of("J"), "Ljava/lang/String;");
+        int mask = 0x5A;
+        String plain = "ChunkedSecret";
+        StringBuilder enc = new StringBuilder();
+        for (int i = 0; i < plain.length(); i++) enc.append((char) (plain.charAt(i) ^ mask));
+
+        var cl = new MethodImplementationBuilder(3);
+        Fixtures.integer(cl, 0, 1);
+        cl.addInstruction(new BuilderInstruction22c(Opcode.NEW_ARRAY, 0, 0, new ImmutableTypeReference("[Ljava/lang/String;")));
+        cl.addInstruction(new BuilderInstruction21c(Opcode.SPUT_OBJECT, 0, chunksField));
+        Fixtures.integer(cl, 1, 0);
+        Fixtures.string(cl, 2, enc.toString());
+        cl.addInstruction(new BuilderInstruction23x(Opcode.APUT_OBJECT, 2, 0, 1));
+        cl.addInstruction(new BuilderInstruction10x(Opcode.RETURN_VOID));
+        Method pureClinit = new ImmutableMethod(holder, "<clinit>", List.of(), "V",
+                AccessFlags.STATIC.getValue() | AccessFlags.CONSTRUCTOR.getValue(), Set.of(), Set.of(),
+                cl.getMethodImplementation());
+
+        // decode(long seed): len = (int)(seed & 0x0fff), mask = (int)(seed >>> 32), decodes chunks[0]
+        var db = new MethodImplementationBuilder(10);
+        Fixtures.integer(db, 2, 32);
+        db.addInstruction(new BuilderInstruction23x(Opcode.USHR_LONG, 0, 8, 2));
+        db.addInstruction(new BuilderInstruction12x(Opcode.LONG_TO_INT, 2, 0));
+        db.addInstruction(new BuilderInstruction12x(Opcode.LONG_TO_INT, 3, 8));
+        db.addInstruction(new BuilderInstruction22s(Opcode.AND_INT_LIT16, 3, 3, 0x0fff));
+        db.addInstruction(new BuilderInstruction22c(Opcode.NEW_ARRAY, 4, 3, new ImmutableTypeReference("[C")));
+        db.addInstruction(new BuilderInstruction21c(Opcode.SGET_OBJECT, 5, chunksField));
+        Fixtures.integer(db, 6, 0);
+        db.addInstruction(new BuilderInstruction23x(Opcode.AGET_OBJECT, 5, 5, 6));
+        db.addLabel("loop");
+        db.addInstruction(new BuilderInstruction22t(Opcode.IF_GE, 6, 3, bLabel(db, "done")));
+        db.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_VIRTUAL, 2, 5, 6, 0, 0, 0,
+                new ImmutableMethodReference("Ljava/lang/String;", "charAt", List.of("I"), "C")));
+        db.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT, 7));
+        db.addInstruction(new BuilderInstruction23x(Opcode.XOR_INT, 7, 7, 2));
+        db.addInstruction(new BuilderInstruction12x(Opcode.INT_TO_CHAR, 7, 7));
+        db.addInstruction(new BuilderInstruction23x(Opcode.APUT_CHAR, 7, 4, 6));
+        db.addInstruction(new BuilderInstruction22b(Opcode.ADD_INT_LIT8, 6, 6, 1));
+        Fixtures.go(db, "loop");
+        db.addLabel("done");
+        db.addInstruction(new BuilderInstruction21c(Opcode.NEW_INSTANCE, 7, new ImmutableTypeReference("Ljava/lang/String;")));
+        db.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_DIRECT, 2, 7, 4, 0, 0, 0,
+                new ImmutableMethodReference("Ljava/lang/String;", "<init>", List.of("[C"), "V")));
+        db.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 7));
+
+        long seed = (((long) mask) << 32) | plain.length();
+        var cb = new MethodImplementationBuilder(3);
+        cb.addInstruction(new BuilderInstruction51l(Opcode.CONST_WIDE, 0, seed));
+        cb.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 2, 0, 1, 0, 0, 0, decodeRef));
+        cb.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 2));
+        cb.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 2));
+        Method caller = proxyMethod(holder, "run", List.of(), "Ljava/lang/String;", cb.getMethodImplementation());
+
+        // 1. Public decryptor + public chunks: retained when assumeClosedWorld=false, pruned when true.
+        Field pubField = new ImmutableField(holder, "chunks", "[Ljava/lang/String;",
+                AccessFlags.PUBLIC.getValue() | AccessFlags.STATIC.getValue() | AccessFlags.FINAL.getValue(),
+                null, Set.of(), Set.of());
+        var longParam = List.of(new org.jf.dexlib2.immutable.ImmutableMethodParameter("J", Set.of(), null));
+        Method pubDecode = new ImmutableMethod(holder, "get", longParam, "Ljava/lang/String;",
+                AccessFlags.PUBLIC.getValue() | AccessFlags.STATIC.getValue(), Set.of(), Set.of(),
+                db.getMethodImplementation());
+        DexFile pubDex = new ImmutableDexFile(Opcodes.forApi(28), List.of(new ImmutableClassDef(
+                holder, AccessFlags.PUBLIC.getValue(), "Ljava/lang/Object;", List.of(), null, Set.of(),
+                List.of(pubField), List.of(pureClinit, pubDecode, caller))));
+
+        var openRes = new DexEngine(List.of(new PureStringDecryptTransformer(true, false)), 5).transform(pubDex);
+        assertEquals(0, openRes.failedMethods());
+        DexContext openCtx = new DexContext(openRes.dex());
+        assertEquals(List.of(plain), constStrings(openCtx.methods().get(Signatures.of(caller))));
+        assertTrue(openCtx.methods().containsKey(Signatures.of(pubDecode)));
+        assertTrue(openCtx.fields().containsKey(Signatures.of(pubField)));
+        assertTrue(openCtx.methods().containsKey(Signatures.of(pureClinit)));
+
+        var closedRes = new DexEngine(List.of(new PureStringDecryptTransformer(true, true)), 5).transform(pubDex);
+        assertEquals(0, closedRes.failedMethods());
+        DexContext closedCtx = new DexContext(closedRes.dex());
+        assertEquals(List.of(plain), constStrings(closedCtx.methods().get(Signatures.of(caller))));
+        assertFalse("Unreferenced public decryptor should be pruned in closed-world mode",
+                closedCtx.methods().containsKey(Signatures.of(pubDecode)));
+        assertFalse("Unreferenced static final chunk table should be pruned",
+                closedCtx.fields().containsKey(Signatures.of(pubField)));
+        assertFalse("Pure chunk-table <clinit> should be pruned",
+                closedCtx.methods().containsKey(Signatures.of(pureClinit)));
+        var secondPass = new DexEngine(List.of(new PureStringDecryptTransformer(true, true)), 5).transform(closedRes.dex());
+        assertEquals(0, secondPass.changedMethods());
+        assertEquals(0, secondPass.dexEdits());
+
+        // 2. Private decryptor + private chunks: pruned even when assumeClosedWorld=false.
+        Field privField = new ImmutableField(holder, "chunks", "[Ljava/lang/String;",
+                AccessFlags.PRIVATE.getValue() | AccessFlags.STATIC.getValue() | AccessFlags.FINAL.getValue(),
+                null, Set.of(), Set.of());
+        Method privDecode = new ImmutableMethod(holder, "get", longParam, "Ljava/lang/String;",
+                AccessFlags.PRIVATE.getValue() | AccessFlags.STATIC.getValue(), Set.of(), Set.of(),
+                db.getMethodImplementation());
+        DexFile privDex = new ImmutableDexFile(Opcodes.forApi(28), List.of(new ImmutableClassDef(
+                holder, AccessFlags.PUBLIC.getValue(), "Ljava/lang/Object;", List.of(), null, Set.of(),
+                List.of(privField), List.of(pureClinit, privDecode, caller))));
+        var privRes = new DexEngine(List.of(new PureStringDecryptTransformer(true, false)), 5).transform(privDex);
+        DexContext privCtx = new DexContext(privRes.dex());
+        assertFalse(privCtx.methods().containsKey(Signatures.of(privDecode)));
+        assertFalse(privCtx.fields().containsKey(Signatures.of(privField)));
+        assertFalse(privCtx.methods().containsKey(Signatures.of(pureClinit)));
+
+        // 3. Counterexample: unknown-seed caller keeps decryptor, chunks, and <clinit> alive.
+        var unk = new MethodImplementationBuilder(3);
+        unk.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 2, 1, 2, 0, 0, 0, decodeRef));
+        unk.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 0));
+        unk.addInstruction(new BuilderInstruction11x(Opcode.RETURN_OBJECT, 0));
+        Method unknownCaller = proxyMethod(holder, "dynamic", List.of("J"), "Ljava/lang/String;", unk.getMethodImplementation());
+        DexFile liveDex = new ImmutableDexFile(Opcodes.forApi(28), List.of(new ImmutableClassDef(
+                holder, AccessFlags.PUBLIC.getValue(), "Ljava/lang/Object;", List.of(), null, Set.of(),
+                List.of(pubField), List.of(pureClinit, pubDecode, caller, unknownCaller))));
+        var liveRes = new DexEngine(List.of(new PureStringDecryptTransformer(true, true)), 5).transform(liveDex);
+        DexContext liveCtx = new DexContext(liveRes.dex());
+        assertTrue(liveCtx.methods().containsKey(Signatures.of(pubDecode)));
+        assertTrue(liveCtx.fields().containsKey(Signatures.of(pubField)));
+        assertTrue(liveCtx.methods().containsKey(Signatures.of(pureClinit)));
+    }
+
+    private static org.jf.dexlib2.builder.Label bLabel(MethodImplementationBuilder b, String name) {
+        return b.getLabel(name);
+    }
+
     private static Method evalCaller(String name, MethodReference target, byte[] data, byte[] key, boolean keepArgLive) {
         var b = new MethodImplementationBuilder(5);
         Fixtures.integer(b, 0, data.length);
