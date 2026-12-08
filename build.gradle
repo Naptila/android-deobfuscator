@@ -28,6 +28,7 @@ tasks.withType(Test).configureEach {
 application {
     mainClass = 'me.naptila.deobfuscator.cli.Main'
     applicationName = 'deobfuscator'
+    applicationDefaultJvmArgs = ['-Xmx4g', '-XX:+UseG1GC']
 }
 
 distributions {
