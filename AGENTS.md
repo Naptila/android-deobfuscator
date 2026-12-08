@@ -31,6 +31,13 @@ Production packages are under `src/main/java/me/naptila/deobfuscator`.
 - Keep concrete deobfuscation algorithms out of `cli`, `io`, and `report`.
 - Reuse existing analysis and editing helpers before adding parallel machinery.
   Keep feature-specific helpers with their owning feature.
+- Prefer generic passes over narrow vendor-specific hacks: put general
+  bytecode transformations (constant/branch/switch folding, jump threading,
+  bounded pure micro-interpretation, dead non-escaping array elimination,
+  forwarding-trampoline inlining, CFG cleanup) in `dex` and generic
+  transformers (`transformers/cleanup`, `transformers/strings`). Keep vendor
+  passes (`transformers/np`, etc.) thin to peel proprietary structural wrappers
+  so generic passes finish the cleanup.
 
 ## Code quality standards
 
@@ -83,14 +90,19 @@ Production packages are under `src/main/java/me/naptila/deobfuscator`.
   infer deletion eligibility from simplified code alone.
 - Preserve APK resources and original class-to-DEX ownership when rewriting APKs.
 
-## Smoke test policy
+## Smoke test and fixture policy
 
+- Never commit binary `.dex` or `.apk` files anywhere in the repository,
+  including under `src/test/resources/`. Keep `src/test/` strictly on fast,
+  self-contained in-memory `dexlib2` instruction builders (using JUnit `@Rule
+  public TemporaryFolder` when a test exercises DEX/APK file I/O round trips).
 - Never commit disposable smoke tests, one-off verification scripts, standalone
   `public static void main` exporter hooks, unreferenced dummy fixtures, or
   temporary debug outputs.
-- If ad-hoc smoke checks or scratch scripts are used locally during development,
-  keep them inside git-ignored `tmp/` and delete all temporary scripts and
-  debug artifacts before finishing the task.
+- Keep all real binary corpora, multi-obfuscator variants, verification scripts,
+  `jadx` outputs, and benchmark reports inside git-ignored `.bench/` (or `tmp/`
+  for short-lived scratch files) and clean up disposable debug artifacts before
+  finishing a task.
 - All committed tests must be deterministic, maintainable JUnit 4 unit or
   integration tests placed in the standard test suite under `src/test/java`.
   Use JUnit `@Rule public TemporaryFolder` for temporary files instead of writing
@@ -126,18 +138,32 @@ Tests use JUnit 4. Run the relevant test class while developing, for example:
 - For CLI, dependency, or packaging changes, also run
   `./gradlew installDist distZip` and exercise the installed launcher at
   `build/install/deobfuscator/bin/deobfuscator`.
-- When a change needs Android runtime verification, run suitable fixtures on ART
-  and compare original and transformed behavior.
+- When a change affects real obfuscated DEX/APK behavior, run the three-gate
+  benchmark oracle in `.bench/` across NP and non-NP variants:
+  1. **On-device ART equivalence**: push `<variant>.deobf.dex` to
+     `/data/local/tmp/`, run `chmod 444` (required by Android 14+ read-only DCL
+     enforcement), and execute `dalvikvm64 -cp /data/local/tmp/<variant>.deobf.dex SelfCheckMain`
+     with zero `VerifyError`s or output mismatches.
+  2. **Decompilation cleanliness**: run `jadx --show-bad-code` and diff against
+     `.bench/clean-jadx/` for JADX errors, leftover arrays, extra switches,
+     unresolved reflection/strings, and line-count ratio.
+  3. **Fixed-point idempotence**: run `deobfuscator` a second time on the output
+     and verify zero further method or DEX edits.
 - For documentation edits, review the content and run `git diff --check`.
 
-## Workspace and handoff
+## Workspace, commit cadence, and handoff
 
+- Commit early and frequently with small, atomic Conventional Commits (`feat:`,
+  `fix:`, `refactor:`, `test:`, `chore:`, `docs:`) after every self-contained
+  milestone, individual pass/bugfix, or test batch as soon as `./gradlew test`
+  passes and `git status` has no leaked temporary files. Do not accumulate
+  large multi-phase uncommitted diffs, and do not `git push` unless explicitly
+  requested.
 - Preserve original samples and unrelated working-tree changes.
-- Keep local analysis scripts, APKs, generated DEX files, reports, and device logs
-  in ignored `tmp/`. Keep local `samples/` inputs, build products, and caches out of
-  source commits and distributions.
-- Put deliberately selected regression fixtures in `src/test/resources/` and
-  document their origin, configuration, and expected behavior.
+- Keep local corpora, obfuscated variants, benchmark scripts, APKs, generated
+  DEX files, reports, and device logs in ignored `.bench/` or `tmp/`. Keep
+  local `samples/` inputs, build products, and caches out of source commits and
+  distributions.
 - Inspect `git status` and `git diff` and stage only files belonging to the
   requested change.
 - At handoff, explain the behavior changed, the checks actually performed, and
