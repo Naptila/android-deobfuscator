@@ -10,6 +10,7 @@ import me.naptila.deobfuscator.transformers.np.analysis.NpModel;
 import org.jf.dexlib2.Opcode;
 import org.jf.dexlib2.iface.instruction.Instruction;
 import org.jf.dexlib2.iface.instruction.ReferenceInstruction;
+import org.jf.dexlib2.iface.instruction.TwoRegisterInstruction;
 import org.jf.dexlib2.iface.reference.MethodReference;
 
 /** Shared recognition of hash/switch dispatcher shapes for control-flow recovery and cleanup eligibility. */
@@ -20,7 +21,8 @@ public final class FlowerPatterns {
         Set<Integer> result = new HashSet<>();
         for (int i = 0; i < graph.size(); i++) {
             if (!CodeGraph.isSwitch(graph.at(i).getOpcode())) continue;
-            int register = NpHelpers.reg(graph.at(i));
+            int selector = NpHelpers.reg(graph.at(i));
+            int register = selector;
 
             for (int n = i - 1; n >= Math.max(1, i - 16) && !graph.leaders().contains(n + 1); n--) {
                 Instruction instruction = graph.at(n);
@@ -35,6 +37,11 @@ public final class FlowerPatterns {
                     break;
                 }
                 Opcode op = instruction.getOpcode();
+                if (CodeGraph.isIntMove(op) && instruction instanceof TwoRegisterInstruction move
+                        && move.getRegisterA() == register) {
+                    register = move.getRegisterB();
+                    continue;
+                }
                 if (op != Opcode.NOP && (!op.name.startsWith("const") || op == Opcode.CONST_CLASS) && !CodeGraph.isMove(op)
                         || RegisterLiveness.writes(instruction).get(register)) {
                     break;
@@ -43,17 +50,23 @@ public final class FlowerPatterns {
 
             if (i + 1 < graph.size() && CodeGraph.isGoto(graph.at(i + 1).getOpcode())) {
                 int start = graph.successors(i + 1).get(0);
-                if (start >= 0 && start < i && i - start <= 3) {
+                if (start >= 0 && start < i && i - start <= 4) {
                     int xor = 0;
+                    int reg = selector;
                     boolean valid = true;
-                    for (int n = start; n < i; n++) {
-                        Opcode op = graph.at(n).getOpcode();
-                        if (ComparisonDispatchers.isXor(op)) {
+                    for (int n = i - 1; n >= start; n--) {
+                        Instruction instruction = graph.at(n);
+                        Opcode op = instruction.getOpcode();
+                        if (xor == 0 && CodeGraph.isIntMove(op) && instruction instanceof TwoRegisterInstruction move
+                                && move.getRegisterA() == reg) {
+                            reg = move.getRegisterB();
+                        } else if (ComparisonDispatchers.isXor(op)) {
                             xor++;
-                            valid &= NpHelpers.reg(graph.at(n)) == register;
+                            valid &= NpHelpers.reg(instruction) == reg;
                         } else {
-                            valid &= CodeGraph.isNarrowConst(op) || op == Opcode.CONST_STRING
-                                    || op == Opcode.CONST_STRING_JUMBO || op == Opcode.NOP;
+                            valid &= (CodeGraph.isNarrowConst(op) || op == Opcode.CONST_STRING
+                                    || op == Opcode.CONST_STRING_JUMBO || op == Opcode.NOP || CodeGraph.isMove(op))
+                                    && (xor > 0 || !RegisterLiveness.writes(instruction).get(reg));
                         }
                     }
                     if (valid && xor == 1) result.add(i);

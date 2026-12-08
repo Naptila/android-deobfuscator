@@ -41,6 +41,7 @@ import org.jf.dexlib2.builder.instruction.BuilderInstruction21t;
 import org.jf.dexlib2.builder.instruction.BuilderInstruction22b;
 import org.jf.dexlib2.builder.instruction.BuilderInstruction22s;
 import org.jf.dexlib2.builder.instruction.BuilderInstruction22t;
+import org.jf.dexlib2.builder.instruction.BuilderInstruction22x;
 import org.jf.dexlib2.builder.instruction.BuilderInstruction23x;
 import org.jf.dexlib2.builder.instruction.BuilderInstruction31t;
 import org.jf.dexlib2.builder.instruction.BuilderInstruction35c;
@@ -751,5 +752,42 @@ public class DexControlFlowCleanupTest {
         var sctx = new MethodContext(Fixtures.method("switchDef",
                 List.of(new ImmutableMethodParameter("I", null, null)), "V", sb.getMethodImplementation()));
         assertEquals(0, BranchThreading.threadJumps(sctx));
+    }
+
+    @Test
+    public void flowerRecognizesHighRegisterCopiedSwitchSelector() {
+        var b = new MethodImplementationBuilder(24);
+        b.addInstruction(new BuilderInstruction21c(Opcode.CONST_STRING, 1, new ImmutableStringReference("A")));
+        b.addLabel("loop");
+        b.addInstruction(new BuilderInstruction35c(Opcode.INVOKE_STATIC, 1, 1, 0, 0, 0, 0, Fixtures.NP_HASH));
+        b.addInstruction(new BuilderInstruction11x(Opcode.MOVE_RESULT, 2));
+        b.addInstruction(new BuilderInstruction22x(Opcode.MOVE_FROM16, 20, 2));
+        b.addInstruction(new BuilderInstruction31t(Opcode.SPARSE_SWITCH, 20, b.getLabel("pay")));
+        // Real case placed directly at the sparse-switch fallthrough default (not a looping default).
+        Fixtures.integer(b, 0, 7);
+        b.addInstruction(new BuilderInstruction11x(Opcode.RETURN, 0));
+        b.addLabel("caseA");
+        b.addInstruction(new BuilderInstruction21c(Opcode.CONST_STRING, 1, new ImmutableStringReference("B")));
+        Fixtures.go(b, "loop");
+        b.addLabel("caseB");
+        b.addInstruction(new BuilderInstruction21c(Opcode.CONST_STRING, 1, new ImmutableStringReference("C")));
+        Fixtures.go(b, "loop");
+        b.addLabel("pay");
+        int hA = "A".hashCode();
+        int hB = "B".hashCode();
+        List<SwitchLabelElement> entries = hA < hB
+                ? List.of(new SwitchLabelElement(hA, b.getLabel("caseA")), new SwitchLabelElement(hB, b.getLabel("caseB")))
+                : List.of(new SwitchLabelElement(hB, b.getLabel("caseB")), new SwitchLabelElement(hA, b.getLabel("caseA")));
+        b.addInstruction(new BuilderSparseSwitchPayload(entries));
+
+        Method method = Fixtures.method("highRegFlower", List.of(), "I", b.getMethodImplementation());
+        DexFile input = Fixtures.npDex(method);
+        var res = new Deobfuscator(TransformerRegistry.discover()).transform(input,
+                List.of(new TransformerSpec("np.flower")), 10);
+        assertEquals(0, res.failedMethods());
+        Method out = new DexContext(res.dex()).findMethod(Signatures.of(method)).orElseThrow();
+        assertEquals("High-register hash switch must be fully unflattened", 0, countOp(out, Opcode.SPARSE_SWITCH));
+        assertEquals("Hash calls must be eliminated", 0, countOp(out, Opcode.INVOKE_STATIC));
+        assertEquals(7, new NpNumericInterpreter(res.dex()).run(Signatures.of(method)));
     }
 }
